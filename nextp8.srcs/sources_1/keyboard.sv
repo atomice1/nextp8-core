@@ -239,6 +239,7 @@ always @(posedge clk) begin
 
             INIT_DONE: begin
                 // Initialization complete, stay here
+                init_state <= INIT_DONE;
             end
 
             default: begin

@@ -427,7 +427,7 @@ module ps2_interface_device #(
                             ps2_data_out <= 1'b0;
                         end
                     end
-                    default: ;
+                    default: tx_state <= TX_ST_IDLE;
                 endcase
             end else begin
                 case (tx_state)
@@ -469,7 +469,7 @@ module ps2_interface_device #(
                                 TX_ST_BIT5: tx_state <= TX_ST_BIT6;
                                 TX_ST_BIT6: tx_state <= TX_ST_BIT7;
                                 TX_ST_BIT7: tx_state <= TX_ST_PARITY;
-                                default: ;
+                                default: tx_state <= TX_ST_IDLE;
                             endcase
                         end
                     end

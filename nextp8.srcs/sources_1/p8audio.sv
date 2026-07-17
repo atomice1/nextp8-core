@@ -462,10 +462,6 @@ wire       stat_music_playing = (music_state != MUSIC_IDLE);
 reg music_stop_toggle_sys_prev;                                    // mclk: Edge detect
 wire music_stop_pulse = (music_stop_toggle_sys_q != music_stop_toggle_sys_prev);
 
-// CDC: Reserved for future use
-(* ASYNC_REG = "TRUE" *) reg frame_toggle_sys_d;                   // mclk: CDC stage 1 (unused)
-(* ASYNC_REG = "TRUE" *) reg frame_toggle_sys_q;                   // mclk: CDC stage 2 (unused)
-
 //==============================================================
 // SFX API queueing (mclk domain)
 //==============================================================
@@ -553,7 +549,6 @@ always @(posedge mclk) begin
         music_fade_ctr_in<=0; music_fade_ctr_out<=0; music_fade_len<=0;
         // Sequencer resets
         seq_dma_req<=0; fb_idx<=0; scan_frame<=0;
-        frame_toggle_sys_d <= 1'b0; frame_toggle_sys_q <= 1'b0;
         seq_played_mask <= 4'b0000;
         user_sfx_mask  <= 4'b0000;
         loop_start_seen<=0; loop_end_seen<=0; loop_start<=0; loop_end<=0; stop_on_loop<=0;

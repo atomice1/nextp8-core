@@ -385,7 +385,7 @@ module sdspi_model #(
                             end
                         end
                     end
-                    default: ;
+                    default: write_rx_state <= WRITE_IDLE;
                 endcase
 
             // Normal command parsing (no active write)

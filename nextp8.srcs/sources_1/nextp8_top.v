@@ -1882,7 +1882,6 @@ begin
         js1_latched <= 8'd0;
         mouse_buttons_latched <= 8'd0;
         vsync_irq_enable <= 1'b0;
-        kbd_queue_clear_req <= 1'b0;
         cpu_shutdown <= 1'b0;  // Clear shutdown flag on reset
     end else begin
         // Latching input: only latch newly pressed keys/buttons (rising edge detection)

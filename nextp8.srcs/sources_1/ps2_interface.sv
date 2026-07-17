@@ -336,7 +336,7 @@ module ps2_interface #(
                             TX_ST_BIT5: tx_state <= TX_ST_BIT6;
                             TX_ST_BIT6: tx_state <= TX_ST_BIT7;
                             TX_ST_BIT7: tx_state <= TX_ST_PARITY;
-                            default: ;
+                            default: tx_state <= TX_ST_IDLE;
                         endcase
                     end
                 end

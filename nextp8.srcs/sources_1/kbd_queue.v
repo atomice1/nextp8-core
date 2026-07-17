@@ -66,15 +66,6 @@ always @(posedge clk) begin
     if (reset) begin
         write_pos_reg <= 3'd0;
         read_pos_reg  <= 3'd0;
-        // Initialize queue buffer to 0
-        queue_buffer[0] <= 32'd0;
-        queue_buffer[1] <= 32'd0;
-        queue_buffer[2] <= 32'd0;
-        queue_buffer[3] <= 32'd0;
-        queue_buffer[4] <= 32'd0;
-        queue_buffer[5] <= 32'd0;
-        queue_buffer[6] <= 32'd0;
-        queue_buffer[7] <= 32'd0;
     end else if (clear_req) begin
         // Clear queue: reset positions
         write_pos_reg <= 3'd0;
