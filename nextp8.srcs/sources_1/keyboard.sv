@@ -341,6 +341,7 @@ initial begin
     usb_hid_scancode_rom[8'h7b] = 8'h56; // (keypad) -
     usb_hid_scancode_rom[8'h7c] = 8'h55; // (keypad) *
     usb_hid_scancode_rom[8'h7e] = 8'h47; // ScrollLock
+    usb_hid_scancode_rom[8'h83] = 8'h40; // F7
     usb_hid_scancode_rom[8'h91] = 8'he6; // right alt
     usb_hid_scancode_rom[8'h94] = 8'he4; // right control
     usb_hid_scancode_rom[8'h9f] = 8'he3; // left GUI
