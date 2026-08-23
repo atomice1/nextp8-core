@@ -1337,10 +1337,9 @@ task decode_current_note;
 
         // Check if attack is needed
         should_attack = (eff != 3'd1) &&
-                        (custom != 1'b1 ||
                         ((wave != cur_wave ||
-                            pitch != cur_pitch ||
-                            cur_vol == 3'd0) ^ (vol == 3'd3)));
+                          pitch != cur_pitch ||
+                          cur_vol == 3'd0) ^ (custom == 1'b1 && eff == 3'd3));
         if (should_attack) begin
             attack_ctr_8x[ctx_idx] <= 5'd16;
         end else begin
@@ -1433,15 +1432,41 @@ endtask
 task advance_note_timing;
     reg should_stop;
     reg new_arpeggio_group;
+    reg should_release;
+    reg [7:0] note_byte0;
+    reg [7:0] note_byte1;
+    reg next_custom;
+    reg [2:0] next_eff;
+    reg [3:0] next_vol;
+    reg [2:0] next_wave;
+    reg [5:0] next_pitch;
     begin
         // Start releasing 16 samples before the next note or arpeggio advance
         // Check if we're close to advancing
         if (sample_ctr == NOTE_TICK_DIV - 16) begin
             if ((!arp_active && note_ctr >= speed_byte - 1) ||
                 (arp_active && (arp_accum + 1 >= arp_speed))) begin
-                // About to advance to next note
-                releasing_8x[ctx_idx] <= 1'b1;
-                release_ctr_8x[ctx_idx] <= 5'd16;
+                // About to advance to next note - check if release is needed
+                // Read next note's parameters from sfx_data (already prefetched)
+                note_byte0 = sfx_data[15:8];
+                note_byte1 = sfx_data[7:0];
+                next_custom = note_byte1[7];
+                next_eff    = note_byte1[6:4];
+                next_vol    = note_byte1[3:1];
+                next_wave   = {note_byte1[0], note_byte0[7:6]};
+                next_pitch  = note_byte0[5:0];
+
+                // Check if release is needed (same condition as should_attack)
+                should_release = (next_eff != 3'd1) &&
+                                 ((next_wave != cur_wave ||
+                                     next_pitch != cur_pitch ||
+                                     cur_vol == 3'd0) ^ (next_custom == 1'b1 && next_eff == 3'd3));
+                if (should_release) begin
+                    releasing_8x[ctx_idx] <= 1'b1;
+                    release_ctr_8x[ctx_idx] <= 5'd16;
+                end else begin
+                    releasing_8x[ctx_idx] <= 1'b0;
+                end
             end
         end
 
