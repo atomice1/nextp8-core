@@ -111,8 +111,8 @@ namespace {
         int divider = 2;
         uint8_t data_in = 0;
     private:
-        SDSPISIM sim0{true};
-        SDSPISIM sim1{true};
+        SDSPISIM sim0{false};
+        SDSPISIM sim1{false};
         int SCLK = 0;
         int MOSI = 1;
         int MISO = 0;

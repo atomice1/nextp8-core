@@ -726,9 +726,9 @@ int	SDSPISIM::operator()(const int csn, const int sck, const int mosi) {
 			//printf("m_blkidx: %d -> %d\n", (int) m_blkidx, (int) (m_blkidx + 1));
 			m_dat_out = m_block_buf[m_blkidx++];
 			if (m_blkidx == m_blklen) {
-				printf("m_bklidx = %d BLOCK DONE - %d\n", (int) m_blkidx, (int)(m_cmdbuf[0]&0x3f));
+				if (m_debug) printf("m_bklidx = %d BLOCK DONE - %d\n", (int) m_blkidx, (int)(m_cmdbuf[0]&0x3f));
 				if ((m_cmdbuf[0]&0x3f) == 18) {
-					printf("CMD18 - READ_MULTIPLE_BLOCK - send next block\n");
+					if (m_debug) printf("CMD18 - READ_MULTIPLE_BLOCK - send next block\n");
 					memset(m_block_buf, 0x0ff, SDSPI_MAXBLKLEN);
 					m_block_buf[0] = 0x0fe;
 					m_blklen = SECTOR_SIZE; //(1<<m_csd[5]);
