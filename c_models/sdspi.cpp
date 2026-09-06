@@ -104,6 +104,9 @@ namespace {
                         SCLK,    MOSI,    MISO,  w,   ready,   data_in,   data_out,   divider,   rcounter,   state,   ww);
                         */
         }
+        void load_card1(const char *path) {
+            sim1.load(path);
+        }
         unsigned chip_select = 0xff;
         int w = 0;
         int ready = 0;
@@ -138,10 +141,14 @@ namespace {
     }
 }
 
-extern "C" void SDSPI_Init(const char *sdcard_path = nullptr)
+extern "C" void SDSPI_Init(const char *sdcard_path0 = nullptr, const char *sdcard_path1 = nullptr)
 {
     if (spi) delete spi;
-    spi = new SDSPI(sdcard_path ? sdcard_path : "sdcard.img");
+    spi = new SDSPI(sdcard_path0 ? sdcard_path0 : "sdcard.img");
+    // Load sdcard1 if provided
+    if (sdcard_path1 && sdcard_path1[0] != '\0') {
+        spi->load_card1(sdcard_path1);
+    }
 }
 
 extern "C" void SDSPI_SetChipSelect(unsigned cs)
