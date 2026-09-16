@@ -1321,7 +1321,7 @@ begin
             // Note: SRAM read/writes and BRAM writes are optimized to happen in state 000 (1-cycle)
             // This state is only reached for BRAM reads and MMIO accesses (3-cycle)
             if (da_mem && !cpu_wr) begin
-                 if (~cpu_ds[0]) rdata <= da_memory_cpu_rdata;
+                rdata <= da_memory_cpu_rdata;
             end
             if (pal_mem && !cpu_wr) begin
                 // Palette read/write now handled by p8video module via MMIO interface
@@ -1431,13 +1431,11 @@ wire uart_rd,uart_dr;
 wire uart_ra, uart_wa;
 (* ASYNC_REG = "TRUE" *) reg uart_ra_d, uart_ra_q;
 (* ASYNC_REG = "TRUE" *) reg uart_wa_d, uart_wa_q;
-// CDC synchronizer for UART RX input (metastability protection)
-(* ASYNC_REG = "TRUE" *) reg uart_rx_sync_d, uart_rx_sync_q;
 reg  [14:0] uart_div=15'd95;  // 95 = 115200 bps
 
 UART uart (
         .Tx  (pi_uart_tx_o),
-        .Rx  (uart_rx_sync_q),
+        .Rx  (pi_uart_rx_i),
         .clk (clk_sys),
         .reset (uart_reset_q),
         .r (uart_r_q),
@@ -1618,8 +1616,6 @@ always @(posedge clk_sys) begin
         uart_div_q <= 15'd95;
         uart_reset_d <= 1'b1;
         uart_reset_q <= 1'b1;
-        uart_rx_sync_d <= 1'b1;
-        uart_rx_sync_q <= 1'b1;
 
         // I2C
         i2c_dout_d <= 8'd0;
@@ -1668,8 +1664,6 @@ always @(posedge clk_sys) begin
         uart_div_q <= uart_div_d;
         uart_reset_d <= reset;
         uart_reset_q <= uart_reset_d;
-        uart_rx_sync_d <= pi_uart_rx_i;
-        uart_rx_sync_q <= uart_rx_sync_d;
 
         // I2C
         i2c_dout_d <= i2c_dout;
