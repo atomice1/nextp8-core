@@ -133,6 +133,8 @@ localparam signed [SAMP_WID:0] SAMP_MIN = -(1 << (SAMP_WID - 1));
 // Bitcrush clipping threshold (high bitcrush mode)
 localparam signed [SAMP_WID-1:0] SAMP_BCR_CLIP = (1 << (SAMP_WID - 3)) - 1;
 
+localparam ATK_REL_BITS = 6;
+
 //==============================================================
 // Fixed-Point Arithmetic Macros
 //==============================================================
@@ -286,7 +288,7 @@ localparam signed [SAMP_WID-1:0] SAMP_BCR_CLIP = (1 << (SAMP_WID - 3)) - 1;
 `define fp_ramp_mul_su(y, z) \
     `FP_MUL_SU(SAMP_WID, SAMP_PRC, \
                SAMP_WID, SAMP_PRC, \
-               5, 4, \
+               ATK_REL_BITS, ATK_REL_BITS, \
                0, \
                y, z)
 
@@ -471,8 +473,8 @@ reg [2:0] prev_vol_8x [0:7];    // 0-7
 
 // Note envelope
 reg [NOFF_WID-1:0] note_offset_8x [0:7];
-reg [4:0] attack_ctr_8x [0:7];    // 0-16
-reg [4:0] release_ctr_8x [0:7];   // 0-16
+reg [(ATK_REL_BITS-1):0] attack_ctr_8x [0:7];
+reg [(ATK_REL_BITS-1):0] release_ctr_8x [0:7];
 reg       releasing_8x [0:7];
 
 // Arpeggio
@@ -583,8 +585,8 @@ wire [2:0] prev_vol = prev_vol_8x[ctx_idx];
 
 // Note envelope
 wire [NOFF_WID-1:0] note_offset = note_offset_8x[ctx_idx];
-wire [4:0] attack_ctr = attack_ctr_8x[ctx_idx];
-wire [4:0] release_ctr = release_ctr_8x[ctx_idx];
+wire [(ATK_REL_BITS-1):0] attack_ctr = attack_ctr_8x[ctx_idx];
+wire [(ATK_REL_BITS-1):0] release_ctr = release_ctr_8x[ctx_idx];
 wire       releasing = releasing_8x[ctx_idx];
 
 // Arpeggio
@@ -1103,12 +1105,13 @@ task load_done;
         note_idx_8x[ctx_idx] <= (sfx_offset_req_8x[ctx_to_load] > 6'd31) ?
                                         6'd31 : sfx_offset_req_8x[ctx_to_load];
         notes_played_8x[ctx_idx] <= 8'd0;  // Reset monotonic note counter
-        phase_acc_8x[ctx_idx] <= 0;
-        detune_acc_8x[ctx_idx] <= 0;
+        // Don't reset phase accumulator as it will result in pops in between SFX when playing music.
+        //phase_acc_8x[ctx_idx] <= 0;
+        //detune_acc_8x[ctx_idx] <= 0;
         releasing_8x[ctx_idx] <= 1'b0;
         note_offset_8x[ctx_idx] <= 0;
-        attack_ctr_8x[ctx_idx] <= 5'd16;
-        release_ctr_8x[ctx_idx] <= 5'd0;
+        attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
+        release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
         arp_active_8x[ctx_idx] <= 1'b0;
         arp_accum_8x[ctx_idx] <= 3'd0;
         next_group_pos_8x[ctx_idx] <= 2'd0;
@@ -1121,7 +1124,7 @@ task load_done;
             cur_vol_8x[ctx_idx] <= 3'd5;
             cur_wave_8x[ctx_idx] <= 3'd0;
             cur_pitch_8x[ctx_idx] <= 6'd24;
-            attack_ctr_8x[ctx_idx] <= 5'd0;
+            attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
             releasing_8x[ctx_idx] <= 1'b0;
             // Clear sfx_data to prevent playing from stale data
             sfx_data_8x[ctx_idx] <= 16'd0;
@@ -1339,11 +1342,11 @@ task decode_current_note;
         should_attack = (eff != 3'd1) &&
                         ((wave != cur_wave ||
                           pitch != cur_pitch ||
-                          cur_vol == 3'd0) ^ (custom == 1'b1 && eff == 3'd3));
+                          vol != cur_vol) ^ (custom == 1'b1 && eff == 3'd3));
         if (should_attack) begin
-            attack_ctr_8x[ctx_idx] <= 5'd16;
+            attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
         end else begin
-            attack_ctr_8x[ctx_idx] <= 5'd0;
+            attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
         end
         releasing_8x[ctx_idx] <= 1'b0;
         note_offset_8x[ctx_idx] <= 0;
@@ -1441,9 +1444,9 @@ task advance_note_timing;
     reg [2:0] next_wave;
     reg [5:0] next_pitch;
     begin
-        // Start releasing 16 samples before the next note or arpeggio advance
+        // Start releasing N samples before the next note or arpeggio advance
         // Check if we're close to advancing
-        if (sample_ctr == NOTE_TICK_DIV - 16) begin
+        if (sample_ctr == NOTE_TICK_DIV - (1 << ATK_REL_BITS)) begin
             if ((!arp_active && note_ctr >= speed_byte - 1) ||
                 (arp_active && (arp_accum + 1 >= arp_speed))) begin
                 // About to advance to next note - check if release is needed
@@ -1460,10 +1463,10 @@ task advance_note_timing;
                 should_release = (next_eff != 3'd1) &&
                                  ((next_wave != cur_wave ||
                                      next_pitch != cur_pitch ||
-                                     cur_vol == 3'd0) ^ (next_custom == 1'b1 && next_eff == 3'd3));
+                                     next_vol != cur_vol) ^ (next_custom == 1'b1 && next_eff == 3'd3));
                 if (should_release) begin
                     releasing_8x[ctx_idx] <= 1'b1;
-                    release_ctr_8x[ctx_idx] <= 5'd16;
+                    release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
                 end else begin
                     releasing_8x[ctx_idx] <= 1'b0;
                 end
@@ -1570,12 +1573,12 @@ task sample_tick;
         note_offset_8x[ctx_idx] <= note_offset + {{(NOFF_WID - NOFF_LUT_WID){1'b0}}, note_offset_lut[speed_byte]};
 
         // Attack/release counters
-        if (attack_ctr != 5'd0) begin
-            attack_ctr_8x[ctx_idx] <= attack_ctr - 1;
+        if (attack_ctr != {ATK_REL_BITS{1'b1}}) begin
+            attack_ctr_8x[ctx_idx] <= attack_ctr + 1;
         end
 
         // Release counter decrement
-        if (release_ctr != 5'd0) begin
+        if (release_ctr != {ATK_REL_BITS{1'd0}}) begin
             release_ctr_8x[ctx_idx] <= release_ctr - 1;
         end
 
@@ -2003,14 +2006,13 @@ task process_pcm_chain;
     begin
         // Generate waveform sample
         generate_waveform_sample(sample);
-
         // Volume scaling: sample * eff_vol / VOL_DIVISOR
         sample = (($signed({{VOL_WID{sample[SAMP_WID-1]}}, sample}) * $signed({{SAMP_WID{1'b0}}, eff_vol}))) / VOL_DIVISOR;
 
         // Attack ramp
-        if (attack_ctr != 5'd0) begin
+        if (attack_ctr != {ATK_REL_BITS{1'b1}}) begin
             // S8F7 sample = S8F7 sample * U5F4 (16 - attack_ctr) → S8F7
-            sample = `fp_ramp_mul_su($signed(sample), 5'd16 - attack_ctr);
+            sample = `fp_ramp_mul_su($signed(sample), attack_ctr);
         end
 
         // Release ramp
@@ -2114,8 +2116,8 @@ always @(posedge clk_pcm_8x) begin
             prev_pitch_8x[i] <= 6'd0;
             prev_vol_8x[i] <= 3'd0;
             note_offset_8x[i] <= 0;
-            attack_ctr_8x[i] <= 5'd0;
-            release_ctr_8x[i] <= 5'd0;
+            attack_ctr_8x[i] <= {ATK_REL_BITS{1'b1}};
+            release_ctr_8x[i] <= {ATK_REL_BITS{1'd0}};
             releasing_8x[i] <= 1'b0;
             arp_active_8x[i] <= 1'b0;
             arp_accum_8x[i] <= 3'd0;
