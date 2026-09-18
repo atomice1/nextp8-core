@@ -775,11 +775,13 @@ always @(posedge mclk) begin
                 else if (seq_played_mask[3]) leftmost_triggered = 2'd3;
 
                 // Advance when pattern is complete:
-                // - No channels triggered: advance immediately
+                // - No channels triggered: stop
                 // - All triggered channels looping: advance when leftmost has played 32 notes
                 // - Otherwise: advance when leftmost non-looping channel finishes
-                if (seq_played_mask == 4'b0000 ||
-                    (all_looping && voice_pass_done[leftmost_triggered]) ||
+                if (seq_played_mask == 4'b0000) begin
+                    music_state <= MUSIC_STOPPING;
+                end else if
+                    ((all_looping && voice_pass_done[leftmost_triggered]) ||
                     (!all_looping && voice_done[leftmost_nonloop])) begin
                     music_state <= MUSIC_ADVANCE;
                 end else begin
