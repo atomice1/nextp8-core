@@ -302,6 +302,7 @@ localparam        [7:0] NOTE_TICK_DIV  = 8'd183;     // sample divider for note 
 
 localparam [9:0] REVERB_TAPS_SHORT  = 10'd366;   // ~16.6ms @ 22.05KHz
 localparam [9:0] REVERB_TAPS_LONG   = 10'd732;   // ~33.2ms @ 22.05KHz
+localparam [9:0] REVERB_TAPS        = REVERB_TAPS_LONG;  // Use longest delay line for all contexts
 
 // For reference - the alpha values are precalculated below
 // localparam integer DAMP_FREQ_LOW     = 2400;
@@ -399,24 +400,10 @@ wire [1:0] voice_idx = ctx_idx[2:1];  // Voice number (0-3) derived from context
 (* ram_style = "block" *) reg [15:0] sfx_notes [0:255];  // clk_sys(W)/clk_pcm_8x(R)
 // Each entry contains 2 bytes: [15:8] = note_byte1, [7:0] = note_byte0
 
-// Per-context reverb delay lines
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_0 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_1 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_2 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_3 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_4 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_5 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_6 [0:REVERB_TAPS_SHORT-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_2_8x_7 [0:REVERB_TAPS_SHORT-1];
-
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_0 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_1 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_2 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_3 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_4 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_5 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_6 [0:REVERB_TAPS_LONG-1];
-(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_4_8x_7 [0:REVERB_TAPS_LONG-1];
+// Per-context reverb delay lines - flattened single array for block RAM inference
+// Size: 8 contexts × REVERB_TAPS_LONG entries each = 8 × 732 = 5856 entries
+// Format: reverb_flat[{ctx, idx}] = ctx * REVERB_TAPS + idx (concatenation for address)
+(* ram_style = "block" *) reg signed [SAMP_WID-1:0] reverb_flat [0:8*REVERB_TAPS-1];
 
 //==============================================================
 // Per-Context State Storage (8x replicated arrays)
@@ -507,18 +494,15 @@ reg signed [SAMP_WID-1:0]  lfsr_sample_8x [0:7];  // held LFSR sample
 reg signed [SAMP_WID-1:0] damp_state_8x [0:7];
 reg [DAMP_WID-1:0] damp_alpha_8x [0:7];
 
-// Reverb indices (per-context)
-reg [8:0] rev_idx2_8x [0:7];        // 0-(REVERB_TAPS_SHORT-1) - current write position
-reg [9:0] rev_idx4_8x [0:7];        // 0-(REVERB_TAPS_LONG-1) - current write position
-reg [8:0] rev_idx2_valid_8x [0:7];  // 0-(REVERB_TAPS_SHORT-1) - number of valid delay line samples
-reg [9:0] rev_idx4_valid_8x [0:7];  // 0-(REVERB_TAPS_LONG-1) - number of valid delay line samples
+// Reverb indices (per-context) - single index, uses REVERB_TAPS (LONG)
+reg [9:0] rev_idx_8x [0:7];         // 0-(REVERB_TAPS-1) - current write position
+reg [9:0] rev_idx_valid_8x [0:7];   // 0-(REVERB_TAPS-1) - number of valid delay line samples
 
-// Reverb read data registers
-reg signed [SAMP_WID-1:0] reverb_2_rdata_8x [0:7];  // Read data from reverb_2
-reg signed [SAMP_WID-1:0] reverb_4_rdata_8x [0:7];  // Read data from reverb_4
+// Reverb read data register (shared, updated per context)
+reg signed [SAMP_WID-1:0] reverb_rdata;
 
 // Pre-reverb sample (saved before reverb is mixed, for writing to delay line)
-reg [SAMP_WID-1:0] pre_reverb_sample;
+reg signed [SAMP_WID-1:0] pre_reverb_sample;
 
 // HWFX bytes (CDC'd from clk_sys)
 reg [7:0] hwfx_5f40_sys;
@@ -618,21 +602,26 @@ wire signed [SAMP_WID-1:0]  lfsr_sample = lfsr_sample_8x[ctx_idx];
 wire signed [SAMP_WID-1:0] damp_state = damp_state_8x[ctx_idx];
 wire [DAMP_WID-1:0] damp_alpha = damp_alpha_8x[ctx_idx];
 
-// Reverb indices
-wire [8:0] rev_idx2 = rev_idx2_8x[ctx_idx];
-wire [9:0] rev_idx4 = rev_idx4_8x[ctx_idx];
-wire [8:0] rev_idx2_valid = rev_idx2_valid_8x[ctx_idx];
-wire [9:0] rev_idx4_valid = rev_idx4_valid_8x[ctx_idx];
-
-// Reverb read data
-wire signed [SAMP_WID-1:0] reverb_2_rdata = reverb_2_rdata_8x[ctx_idx];
-wire signed [SAMP_WID-1:0] reverb_4_rdata = reverb_4_rdata_8x[ctx_idx];
+// Reverb indices (single shared index, using REVERB_TAPS = LONG)
+wire [9:0] rev_idx = rev_idx_8x[ctx_idx];
+wire [9:0] rev_idx_valid = rev_idx_valid_8x[ctx_idx];
 
 // Hardware FX (CDC'd from clk_sys)
 wire [7:0] hwfx_5f40_val = hwfx_5f40_pcm_q;
 wire [7:0] hwfx_5f41_val = hwfx_5f41_pcm_q;
 wire [7:0] hwfx_5f42_val = hwfx_5f42_pcm_q;
 wire [7:0] hwfx_5f43_val = hwfx_5f43_pcm_q;
+
+// Hardware FX local wires (from hwfx CDC registers)
+wire hw_low_rev = hwfx_5f41_val[{1'b0, voice_idx}];
+wire hw_high_rev = hwfx_5f41_val[{1'b1, voice_idx}];
+wire hw_low_bcr = hwfx_5f42_val[{1'b0, voice_idx}];
+wire hw_high_bcr = hwfx_5f42_val[{1'b1, voice_idx}];
+wire hw_low_dmp = hwfx_5f43_val[{1'b0, voice_idx}];
+wire hw_high_dmp = hwfx_5f43_val[{1'b1, voice_idx}];
+
+// Reverb effective level wire
+wire [1:0] eff_reverb = hw_low_rev ? 2'd2 : (hw_high_rev && (filt_reverb < 2'd2) ? 2'd1 : filt_reverb);
 
 //==============================================================
 // Shared Lookup Tables (ROM, not replicated)
@@ -1590,13 +1579,6 @@ endtask
 //==============================================================
 // Waveform Generation Tasks
 //==============================================================
-// Hardware FX local wires (from hwfx CDC registers)
-wire hw_low_rev = hwfx_5f41_val[{1'b0, voice_idx}];
-wire hw_high_rev = hwfx_5f41_val[{1'b1, voice_idx}];
-wire hw_low_bcr = hwfx_5f42_val[{1'b0, voice_idx}];
-wire hw_high_bcr = hwfx_5f42_val[{1'b1, voice_idx}];
-wire hw_low_dmp = hwfx_5f43_val[{1'b0, voice_idx}];
-wire hw_high_dmp = hwfx_5f43_val[{1'b1, voice_idx}];
 
 // Base waveform generation task
 // Waveform generation task (takes phase accumulator as input)
@@ -1916,32 +1898,19 @@ endtask
 //==============================================================
 // Reverb sample mixing (uses pre-read reverb data)
 // This task only does the arithmetic - RAM access happens in main always block
+// Uses flattened reverb array: reverb_flat[{ctx, idx}]
 task apply_reverb_mix;
     inout [SAMP_WID-1:0] sample;
 
     reg signed [SAMP_WID:0] sat_temp;
-    reg [1:0] eff_reverb;          // Effective reverb level after HWFX overrides
     begin
-        // Calculate effective reverb with HWFX overrides
-        if (hw_low_rev) begin
-            eff_reverb = 2'd2;
-        end else if (hw_high_rev && (filt_reverb < 2'd2)) begin
-            eff_reverb = 2'd1;
-        end else begin
-            eff_reverb = filt_reverb;
-        end
-
         // Mix reverb data (from previous cycle's read) with current sample
-        if (eff_reverb == 2'd1) begin
-            if (rev_idx2 < rev_idx2_valid) begin
-                sat_temp = $signed({sample[SAMP_WID-1], sample}) + ($signed({reverb_2_rdata[SAMP_WID-1], reverb_2_rdata}) >>> 1);
-                if (sat_temp > SAMP_MAX) sample = SAMP_MAX[SAMP_WID-1:0];
-                else if (sat_temp < SAMP_MIN) sample = SAMP_MIN[SAMP_WID-1:0];
-                else sample = sat_temp[SAMP_WID-1:0];
-            end
-        end else if (eff_reverb == 2'd2) begin
-            if (rev_idx4 < rev_idx4_valid) begin
-                sat_temp = $signed({sample[SAMP_WID-1], sample}) + ($signed({reverb_4_rdata[SAMP_WID-1], reverb_4_rdata}) >>> 1);
+        // Use single reverb array - reverb_rdata is already loaded with current context's reverb data
+        if (eff_reverb != 2'd0) begin
+            // Both short and long reverb use the same reverb_rdata register
+            // The index wrap logic in the main always block handles the different tap lengths
+            if (rev_idx < rev_idx_valid) begin
+                sat_temp = $signed({sample[SAMP_WID-1], sample}) + ($signed({reverb_rdata[SAMP_WID-1], reverb_rdata}) >>> 1);
                 if (sat_temp > SAMP_MAX) sample = SAMP_MAX[SAMP_WID-1:0];
                 else if (sat_temp < SAMP_MIN) sample = SAMP_MIN[SAMP_WID-1:0];
                 else sample = sat_temp[SAMP_WID-1:0];
@@ -2058,8 +2027,8 @@ task update_status_outputs;
     end
 endtask
 
-reg [8:0] next_idx2;
-reg [9:0] next_idx4;
+reg [9:0] next_idx;
+reg [10:0] next_idx_for_read;  // Read pointer (offset for short reverb)
 reg ignore;
 reg [4:0] sfx_read_addr;
 reg [2:0] next_eff;
@@ -2130,10 +2099,8 @@ always @(posedge clk_pcm_8x) begin
             lfsr_sample_8x[i] <= 0;
             damp_alpha_8x[i] <= 0;
             damp_state_8x[i] <= 0;
-            rev_idx2_8x[i] <= 9'd0;
-            rev_idx4_8x[i] <= 10'd0;
-            rev_idx2_valid_8x[i] <= 9'd0;
-            rev_idx4_valid_8x[i] <= 10'd0;
+            rev_idx_8x[i] <= 9'd0;
+            rev_idx_valid_8x[i] <= 9'd0;
         end
         // Reset main voice output arrays
         for (i=0; i<4; i=i+1) begin
@@ -2271,74 +2238,41 @@ always @(posedge clk_pcm_8x) begin
 
                         // Reverb BRAM access (must be in main always block for proper inference)
                         // This happens every sample regardless of PREFETCH or PLAYING state
-                        // Calculate next indices
-                        next_idx2 = (rev_idx2 + 1 == REVERB_TAPS_SHORT) ? 9'd0 : rev_idx2 + 1;
-                        next_idx4 = (rev_idx4 + 1 == REVERB_TAPS_LONG) ? 10'd0 : rev_idx4 + 1;
+                        // Write always uses full REVERB_TAPS (== REVERB_TAPS_LONG == 732) for the delay line
+                        // Read uses offset based on eff_reverb to achieve short vs long reverb effect
+
+                        // Calculate next write index (always wraps at full length)
+                        next_idx = (rev_idx + 1 == REVERB_TAPS) ? 9'd0 : rev_idx + 1;
+
+                        // Calculate read index:
+                        // - eff_reverb == 0 (no reverb): read from same position (will be 0 anyway)
+                        // - eff_reverb == 1 (short, 366 taps): read 366 taps back from write position
+                        // - eff_reverb == 2 (long, 732 taps): read from next_idx (1 step behind write)
+                        // Since next_idx is always < REVERB_TAPS (wrapped), adding REVERB_TAPS doesn't overflow
+                        // and (next_idx + REVERB_TAPS - tap_length) is always < 2*REVERB_TAPS
+                        // So we can use: read_idx = next_idx + REVERB_TAPS - tap_length (no mod needed)
+                        if (eff_reverb == 2'd1) begin
+                            // Short reverb: read 366 taps back (offset of 366 in 732-entry array)
+                            next_idx_for_read = (next_idx + (REVERB_TAPS - REVERB_TAPS_SHORT));
+                            if (next_idx_for_read > REVERB_TAPS) next_idx_for_read = next_idx_for_read - REVERB_TAPS;
+                        end else begin
+                            // Long reverb (or no reverb): read from next_idx position
+                            next_idx_for_read = next_idx;
+                        end
 
                         // Read from next position, write to current position
                         // Read SFX note data from merged array (block RAM)
                         sfx_data_8x[ctx_idx] <= sfx_notes[{ctx_idx, sfx_read_addr}];
 
-                        // Use case statement for reverb array selection (context-specific arrays)
-                        case (ctx_idx)
-                            3'd0: begin
-                                reverb_2_rdata_8x[0] <= reverb_2_8x_0[next_idx2];
-                                reverb_4_rdata_8x[0] <= reverb_4_8x_0[next_idx4];
-                                reverb_2_8x_0[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_0[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd1: begin
-                                reverb_2_rdata_8x[1] <= reverb_2_8x_1[next_idx2];
-                                reverb_4_rdata_8x[1] <= reverb_4_8x_1[next_idx4];
-                                reverb_2_8x_1[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_1[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd2: begin
-                                reverb_2_rdata_8x[2] <= reverb_2_8x_2[next_idx2];
-                                reverb_4_rdata_8x[2] <= reverb_4_8x_2[next_idx4];
-                                reverb_2_8x_2[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_2[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd3: begin
-                                reverb_2_rdata_8x[3] <= reverb_2_8x_3[next_idx2];
-                                reverb_4_rdata_8x[3] <= reverb_4_8x_3[next_idx4];
-                                reverb_2_8x_3[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_3[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd4: begin
-                                reverb_2_rdata_8x[4] <= reverb_2_8x_4[next_idx2];
-                                reverb_4_rdata_8x[4] <= reverb_4_8x_4[next_idx4];
-                                reverb_2_8x_4[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_4[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd5: begin
-                                reverb_2_rdata_8x[5] <= reverb_2_8x_5[next_idx2];
-                                reverb_4_rdata_8x[5] <= reverb_4_8x_5[next_idx4];
-                                reverb_2_8x_5[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_5[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd6: begin
-                                reverb_2_rdata_8x[6] <= reverb_2_8x_6[next_idx2];
-                                reverb_4_rdata_8x[6] <= reverb_4_8x_6[next_idx4];
-                                reverb_2_8x_6[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_6[rev_idx4] <= pre_reverb_sample;
-                            end
-                            3'd7: begin
-                                reverb_2_rdata_8x[7] <= reverb_2_8x_7[next_idx2];
-                                reverb_4_rdata_8x[7] <= reverb_4_8x_7[next_idx4];
-                                reverb_2_8x_7[rev_idx2] <= pre_reverb_sample;
-                                reverb_4_8x_7[rev_idx4] <= pre_reverb_sample;
-                            end
-                        endcase
+                        // Flattened reverb array access for current context
+                        // Address = ctx_idx * REVERB_TAPS + idx
+                        reverb_rdata <= reverb_flat[{ctx_idx, next_idx_for_read[9:0]}];
+                        reverb_flat[{ctx_idx, rev_idx}] <= pre_reverb_sample;
 
-                        // Update reverb indices to next position
-                        rev_idx2_8x[ctx_idx] <= next_idx2;
-                        if (rev_idx2 > rev_idx2_valid)
-                            rev_idx2_valid_8x[ctx_idx] <= rev_idx2 + 1;
-
-                        rev_idx4_8x[ctx_idx] <= next_idx4;
-                        if (rev_idx4 > rev_idx4_valid)
-                            rev_idx4_valid_8x[ctx_idx] <= rev_idx4 + 1;
+                        // Update reverb index to next position
+                        rev_idx_8x[ctx_idx] <= next_idx;
+                        if (rev_idx > rev_idx_valid)
+                            rev_idx_valid_8x[ctx_idx] <= rev_idx + 1;
                     end // sample tick
                 end
 
