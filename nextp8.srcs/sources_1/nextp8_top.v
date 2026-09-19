@@ -2020,12 +2020,17 @@ assign rgb_r_o = video_r_q[7:4];
 assign rgb_g_o = video_g_q[7:4];
 assign rgb_b_o = video_b_q[7:4];
 
+// Convert signed P8 audio to unsigned (MSB flip - equivalent to adding 2048 for 12-bit)
+// Signed range: [-2048, 2047] -> Unsigned range: [0, 4095]
+// Flip the MSB (bit 11 for 12-bit) to convert between signed and unsigned
+wire [P8_PCM_WID-1:0] p8audio_unsigned = p8audio_pcm_out_65_q ^ {1'b1, {(P8_PCM_WID-1){1'b0}}};
+
 // Mix digital audio (da_playing) with P8 audio (p8audio_pcm_out)
 // P8 audio is mono, send to both channels
 assign pcm_audio_L = (da_playing ? (da_mono_65_q ? da_data : {da_data[7:0], 8'd0}) : 16'd0) +
-                     {p8audio_pcm_out_65_q, {(16-P8_PCM_WID){1'b0}}};
+                     {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
 assign pcm_audio_R = (da_playing ? (da_mono_65_q ? da_data : {da_data[15:8], 8'd0}) : 16'd0) +
-                     {p8audio_pcm_out_65_q, {(16-P8_PCM_WID){1'b0}}};
+                     {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
 
 hdmi_out_xilinx hdmiqout (
     .clock_pixel_i     (clk65),
