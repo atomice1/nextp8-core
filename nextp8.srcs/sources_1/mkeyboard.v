@@ -82,8 +82,7 @@ else
                 p8matrix['h1b] <= matrix[2];   // X
                 p8matrix['h06] <= matrix[3];   // C
                 p8matrix['h19] <= matrix[4];   // V
-                p8matrix['h59] <= matrix[5] | matrix[38];   // Extended Mode (Right Shift)
-                p8matrix['he4] <= matrix[5];   // Extended Mode (Right Ctrl)
+                p8matrix['he0] <= matrix[5];   // Extended Mode (Left Ctrl)
                 p8matrix['h52] <= matrix[6];   // Up arrow
 
                 // ---------- Row 1 ----------
@@ -114,7 +113,7 @@ else
                 p8matrix['h21] <= matrix[27];   // 4
                 p8matrix['h22] <= matrix[28];   // 5
                 p8matrix['h29] <= matrix[29];   // Break (ESC)
-                p8matrix['h39] <= matrix[30];   // Edit (Caps Lock)
+                p8matrix['h2b] <= matrix[30];   // Edit (Tab)
 
                 // ---------- Row 4 ----------
                 // bit6=" , bit5=; , bit4=6, bit3=7, bit2=8, bit1=9, bit0=0
@@ -125,7 +124,7 @@ else
                 p8matrix['h23] <= matrix[36];   // 6
                 p8matrix['h33] <= matrix[37];   // ;
                 p8matrix['h34] <= matrix[38];   // " (' and
-                //                p8matrix['he5] <= matrix[38];   //    Right Shift)
+                p8matrix['h59] <= matrix[38];   // Right Shift)
 
                 // ---------- Row 5 ----------
                 // bit6=., bit5=,, bit4=Y, bit3=U, bit2=I, bit1=O, bit0=P
