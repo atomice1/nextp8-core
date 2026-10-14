@@ -2,7 +2,6 @@
 // nextp8 core for the ZX Spectrum Next
 //
 // Implements a circular buffer for keyboard events (key press/release)
-// following the specification in KEYBOARD_QUEUE.md
 //
 // Event format (32 bits):
 //   [31]   0: press, 1: release

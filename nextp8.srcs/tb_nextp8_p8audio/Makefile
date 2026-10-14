@@ -19,6 +19,7 @@ SIM_DIR = .
 VERILOG_SOURCES = \
 	$(SOURCES_DIR)/nextp8_top.v \
 	$(SOURCES_DIR)/kbd_queue.v \
+	$(SRC_DIR)/kbd_event.sv \
 	$(SOURCES_DIR)/dma_arbiter.v \
 	$(SOURCES_DIR)/hdmi/encoder.v \
 	$(SOURCES_DIR)/hdmi/hdmidataencoder.v \
