@@ -49,29 +49,30 @@ if (reset)
         matrix <= 64'd0;
         p8matrix <= 256'd0;
         i <= 13'd0;
+        rows <= 8'b11111111;  // All rows released (high)
     end
 else
     begin
         i<=i+13'd1;
         ncols= ~cols_i;
         case(i)
-              0: rows<=8'b???????0;  //row 0
+              0: rows<=8'b11111110;  //row 0 (row 0 active, others high)
             398: matrix[7:0]<= {1'b0,ncols}; //read row 0
-            400: rows<=8'b??????0?;
+            400: rows<=8'b11111101;  //row 1 (row 1 active, others high)
             798: matrix[15:8]<= {1'b0,ncols};
-            800: rows<=8'b?????0??;
+            800: rows<=8'b11111011;  //row 2 (row 2 active, others high)
             1198: matrix[23:16]<={1'b0,ncols};
-            1200: rows<=8'b????0???;
+            1200: rows<=8'b11110111;  //row 3 (row 3 active, others high)
             1598: matrix[31:24]<= {1'b0,ncols};
-            1600: rows<=8'b???0????;
+            1600: rows<=8'b11101111;  //row 4 (row 4 active, others high)
             1998: matrix[39:32]<={1'b0,ncols};
-            2000: rows<=8'b??0?????;
+            2000: rows<=8'b11011111;  //row 5 (row 5 active, others high)
             2398: matrix[47:40]<={1'b0,ncols};
-            2400: rows<=8'b?0??????;
+            2400: rows<=8'b10111111;  //row 6 (row 6 active, others high)
             2798: matrix[55:48]<={1'b0,ncols};
-            2800: rows<=8'b0???????;
+            2800: rows<=8'b01111111;  //row 7 (row 7 active, others high)
             3198: matrix[63:56]<= {1'b0,ncols};
-            3600: rows<=8'b????????;
+            3600: rows<=8'b11111111;  //all rows released
             4000: begin
                 // indexes in p8matrix are USB HID san codes
 

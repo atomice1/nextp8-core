@@ -77,8 +77,8 @@
     input  wire btn_reset_n_i,
 
     // Matrix keyboard
-    output wire [7:0] keyb_row_o,
-    input  wire [6:0] keyb_col_i,
+    output wire [7:0] keyb_row_o,   // Keyboard row outputs (to keyboard matrix)
+    input  wire [6:0] keyb_col_i,   // Keyboard column inputs (from keyboard matrix)
 
     // I2C (RTC and HDMI)
     inout  wire i2c_scl_io,
@@ -661,6 +661,17 @@ assign ps2_pin2_io = (ps2_alt_data_out  == 1'b0) ? 1'b0 : 1'bz;
 wire [255:0] ps2_kbd_matrix;
 wire [255:0] meb_kbd_matrix;
 wire mem_kbd_active;
+wire [7:0] keyb_row_int;
+
+// Tristate logic for keyb_row_o
+assign keyb_row_o[0] = keyb_row_int[0] ? 1'bz : 1'b0;
+assign keyb_row_o[1] = keyb_row_int[1] ? 1'bz : 1'b0;
+assign keyb_row_o[2] = keyb_row_int[2] ? 1'bz : 1'b0;
+assign keyb_row_o[3] = keyb_row_int[3] ? 1'bz : 1'b0;
+assign keyb_row_o[4] = keyb_row_int[4] ? 1'bz : 1'b0;
+assign keyb_row_o[5] = keyb_row_int[5] ? 1'bz : 1'b0;
+assign keyb_row_o[6] = keyb_row_int[6] ? 1'bz : 1'b0;
+assign keyb_row_o[7] = keyb_row_int[7] ? 1'bz : 1'b0;
 
 keyboard #(
     .SIM        ( SIM          )
@@ -681,7 +692,7 @@ keyboard #(
 mkeyboard mkeyb (
 .clk      ( clk_sys ),
 .reset    ( reset ),
-.rows_o   ( keyb_row_o ),
+.rows_o   ( keyb_row_int ),
 .cols_i   ( keyb_col_i ),
 .omatrix  ( meb_kbd_matrix )
 );
