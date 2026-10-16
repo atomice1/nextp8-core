@@ -182,6 +182,7 @@ localparam [7:0] ADDR_SCREEN_TRANSFORM         = 8'hA1;
 localparam [7:0] ADDR_HIGH_COLOR_MODE          = 8'hA3;
 localparam [7:0] ADDR_KEY_EVENT_QUEUE_HI       = 8'hA8;
 localparam [7:0] ADDR_KEY_EVENT_QUEUE_LO       = 8'hAa;
+localparam [7:0] ADDR_PS2_LED_STATUS           = 8'hAD;
 
 reg [15:0] params = 16'd0;
 reg [5:0] post_code_cpu = 6'd3;
@@ -628,6 +629,14 @@ wire ps2_main_data_out;
 wire ps2_alt_clk_out;
 wire ps2_alt_data_out;
 
+// PS/2 keyboard LED status (mclk domain - written by CPU)
+reg [2:0] ps2_led_status_mclk = 3'd0;
+// CDC synchronizers (mclk -> clk_sys)
+reg [2:0] ps2_led_status_mclk_d, ps2_led_status_mclk_q;
+// LED status in clk_sys domain (for keyboard module) - CDC output
+wire [2:0] ps2_led_status_sys;
+assign ps2_led_status_sys = ps2_led_status_mclk_q;
+
 // SIM-ONLY: Force keyboard to main pins, mouse to ALT pins
 generate
     if (SIM) begin
@@ -684,7 +693,8 @@ keyboard #(
     .ps2_clk_out    ( ps2_key_clk_out     ),
     .ps2_data_out   ( ps2_key_data_out    ),
 
-    .matrix     ( ps2_kbd_matrix  )
+    .matrix     ( ps2_kbd_matrix  ),
+    .led_status   ( ps2_led_status_sys )
 );
 
 //------------------------------Membrane Keyboard---------------------
@@ -709,6 +719,9 @@ assign kbd_matrix = { ps2_kbd_matrix[255:1] | meb_kbd_matrix[255:1], mem_kbd_act
 // CDC synchronizers for kbd_matrix
 (* ASYNC_REG = "TRUE" *) reg [255:0] kbd_matrix_d, kbd_matrix_q;
 reg [255:0] kbd_matrix_q_prev;
+
+// CDC synchronizers for PS/2 LED status - declared earlier in file
+// (mclk -> clk_sys for keyboard module)
 
 // Latching keyboard matrix for btnp() support
 reg [255:0] kbd_matrix_latched;
@@ -1593,6 +1606,10 @@ always @(posedge clk_sys) begin
         // P8 audio PCM
         p8audio_pcm_out_sys_d <= {P8_PCM_WID{1'b0}};
         p8audio_pcm_out_sys_q <= {P8_PCM_WID{1'b0}};
+
+        // PS/2 LED status CDC (mclk -> clk_sys)
+        ps2_led_status_mclk_d <= 3'd0;
+        ps2_led_status_mclk_q <= 3'd0;
     end else begin
         // ESP UART
         esp_din_d <= esp_din;
@@ -1641,6 +1658,10 @@ always @(posedge clk_sys) begin
         // P8 audio PCM
         p8audio_pcm_out_sys_d <= p8audio_pcm_out;
         p8audio_pcm_out_sys_q <= p8audio_pcm_out_sys_d;
+
+        // PS/2 LED status CDC (mclk -> clk_sys)
+        ps2_led_status_mclk_d <= ps2_led_status_mclk;
+        ps2_led_status_mclk_q <= ps2_led_status_mclk_d;
     end
 end
 // -------------------------------------------------------------------------
@@ -1652,59 +1673,114 @@ end
 
 always @(posedge mclk)
 begin
-    // CDC synchronizer for da_address readback (clk65 -> mclk)
-    da_address_mclk_d <= da_address;
-    da_address_mclk_q <= da_address_mclk_d;
-    kbd_matrix_d <= kbd_matrix;
-    kbd_matrix_q <= kbd_matrix_d;
-    kbd_matrix_q_prev <= kbd_matrix_q;
-    mouse_x_d <= mouse_x_raw;
-    mouse_x_q <= mouse_x_d;
-    mouse_y_d <= mouse_y_raw;
-    mouse_y_q <= mouse_y_d;
-    mouse_z_d <= mouse_z_raw;
-    mouse_z_q <= mouse_z_d;
-    mouse_buttons_d <= mouse_buttons_raw;
-    mouse_buttons_q <= mouse_buttons_d;
-    mouse_buttons_q_prev <= mouse_buttons_q;
-    i2c_din_d <= i2c_din;
-    i2c_din_q <= i2c_din_d;
-    i2c_busy_d <= i2c_busy;
-    i2c_busy_q <= i2c_busy_d;
-    i2c_err_d <= i2c_err;
-    i2c_err_q <= i2c_err_d;
-    esp_dout_d <= esp_dout;
-    esp_dout_q <= esp_dout_d;
-    esp_rd_d <= esp_rd;
-    esp_rd_q <= esp_rd_d;
-    esp_dr_d <= esp_dr;
-    esp_dr_q <= esp_dr_d;
-    esp_ra_d <= esp_ra;
-    esp_ra_q <= esp_ra_d;
-    esp_wa_d <= esp_wa;
-    esp_wa_q <= esp_wa_d;
-    uart_dout_d <= uart_dout;
-    uart_dout_q <= uart_dout_d;
-    uart_rd_d <= uart_rd;
-    uart_rd_q <= uart_rd_d;
-    uart_dr_d <= uart_dr;
-    uart_dr_q <= uart_dr_d;
-    uart_ra_d <= uart_ra;
-    uart_ra_q <= uart_ra_d;
-    uart_wa_d <= uart_wa;
-    uart_wa_q <= uart_wa_d;
-    utimer_64bit_d <= utimer_64bit;
-    utimer_64bit_q <= utimer_64bit_d;
-    qlsd_data_d <= qlsd_data;
-    qlsd_data_q <= qlsd_data_d;
-    ql_sd_ready_d <= ql_sd_ready;
-    ql_sd_ready_q <= ql_sd_ready_d;
-    js0_d <= js0;
-    js0_q <= js0_d;
-    js0_q_prev <= js0_q;
-    js1_d <= js1;
-    js1_q <= js1_d;
-    js1_q_prev <= js1_q;
+    if (reset_mclk_q) begin
+        // Reset CDC synchronizers
+        da_address_mclk_d <= 16'd0;
+        da_address_mclk_q <= 16'd0;
+        kbd_matrix_d <= 256'd0;
+        kbd_matrix_q <= 256'd0;
+        kbd_matrix_q_prev <= 256'd0;
+        mouse_x_d <= 16'd0;
+        mouse_x_q <= 16'd0;
+        mouse_y_d <= 16'd0;
+        mouse_y_q <= 16'd0;
+        mouse_z_d <= 16'd0;
+        mouse_z_q <= 16'd0;
+        mouse_buttons_d <= 8'd0;
+        mouse_buttons_q <= 8'd0;
+        mouse_buttons_q_prev <= 8'd0;
+        i2c_din_d <= 8'd0;
+        i2c_din_q <= 8'd0;
+        i2c_busy_d <= 1'd0;
+        i2c_busy_q <= 1'd0;
+        i2c_err_d <= 1'd0;
+        i2c_err_q <= 1'd0;
+        esp_dout_d <= 8'd0;
+        esp_dout_q <= 8'd0;
+        esp_rd_d <= 1'd0;
+        esp_rd_q <= 1'd0;
+        esp_dr_d <= 8'd0;
+        esp_dr_q <= 8'd0;
+        esp_ra_d <= 8'd0;
+        esp_ra_q <= 8'd0;
+        esp_wa_d <= 8'd0;
+        esp_wa_q <= 8'd0;
+        uart_dout_d <= 8'd0;
+        uart_dout_q <= 8'd0;
+        uart_rd_d <= 1'd0;
+        uart_rd_q <= 1'd0;
+        uart_dr_d <= 8'd0;
+        uart_dr_q <= 8'd0;
+        uart_ra_d <= 8'd0;
+        uart_ra_q <= 8'd0;
+        uart_wa_d <= 8'd0;
+        uart_wa_q <= 8'd0;
+        utimer_64bit_d <= 64'd0;
+        utimer_64bit_q <= 64'd0;
+        qlsd_data_d <= 8'd0;
+        qlsd_data_q <= 8'd0;
+        ql_sd_ready_d <= 1'd0;
+        ql_sd_ready_q <= 1'd0;
+        js0_d <= 8'd0;
+        js0_q <= 8'd0;
+        js0_q_prev <= 8'd0;
+        js1_d <= 8'd0;
+        js1_q <= 8'd0;
+        js1_q_prev <= 8'd0;
+    end else begin
+        da_address_mclk_d <= da_address;
+        da_address_mclk_q <= da_address_mclk_d;
+        kbd_matrix_d <= kbd_matrix;
+        kbd_matrix_q <= kbd_matrix_d;
+        kbd_matrix_q_prev <= kbd_matrix_q;
+        mouse_x_d <= mouse_x_raw;
+        mouse_x_q <= mouse_x_d;
+        mouse_y_d <= mouse_y_raw;
+        mouse_y_q <= mouse_y_d;
+        mouse_z_d <= mouse_z_raw;
+        mouse_z_q <= mouse_z_d;
+        mouse_buttons_d <= mouse_buttons_raw;
+        mouse_buttons_q <= mouse_buttons_d;
+        mouse_buttons_q_prev <= mouse_buttons_q;
+        i2c_din_d <= i2c_din;
+        i2c_din_q <= i2c_din_d;
+        i2c_busy_d <= i2c_busy;
+        i2c_busy_q <= i2c_busy_d;
+        i2c_err_d <= i2c_err;
+        i2c_err_q <= i2c_err_d;
+        esp_dout_d <= esp_dout;
+        esp_dout_q <= esp_dout_d;
+        esp_rd_d <= esp_rd;
+        esp_rd_q <= esp_rd_d;
+        esp_dr_d <= esp_dr;
+        esp_dr_q <= esp_dr_d;
+        esp_ra_d <= esp_ra;
+        esp_ra_q <= esp_ra_d;
+        esp_wa_d <= esp_wa;
+        esp_wa_q <= esp_wa_d;
+        uart_dout_d <= uart_dout;
+        uart_dout_q <= uart_dout_d;
+        uart_rd_d <= uart_rd;
+        uart_rd_q <= uart_rd_d;
+        uart_dr_d <= uart_dr;
+        uart_dr_q <= uart_dr_d;
+        uart_ra_d <= uart_ra;
+        uart_ra_q <= uart_ra_d;
+        uart_wa_d <= uart_wa;
+        uart_wa_q <= uart_wa_d;
+        utimer_64bit_d <= utimer_64bit;
+        utimer_64bit_q <= utimer_64bit_d;
+        qlsd_data_d <= qlsd_data;
+        qlsd_data_q <= qlsd_data_d;
+        ql_sd_ready_d <= ql_sd_ready;
+        ql_sd_ready_q <= ql_sd_ready_d;
+        js0_d <= js0;
+        js0_q <= js0_d;
+        js0_q_prev <= js0_q;
+        js1_d <= js1;
+        js1_q <= js1_d;
+        js1_q_prev <= js1_q;
+    end
 end
 
 // CDC synchronizer for video_vs (clk_video -> mclk)
@@ -1895,6 +1971,10 @@ begin
             if (cpu_addr[7:1]==ADDR_DA_PERIOD[7:1] && cpu_wr ) begin da_period <= cpu_dout; end
             //------------- keyboard event queue clear ----------------
             if (cpu_addr[7:1]==ADDR_KEY_EVENT_QUEUE_LO[7:1] && cpu_wr) begin kbd_queue_clear_req <= 1'b1; end
+            //------------- PS/2 keyboard LED status (write-only) ----------------
+            if (cpu_addr[7:1]==ADDR_PS2_LED_STATUS[7:1] && cpu_wr) begin
+                ps2_led_status_mclk <= cpu_dout[2:0];
+            end
             //------------- latching keyboard clear (btnp)
             if (cpu_addr[7:5]==ADDR_KEYBOARD_MATRIX_LATCHED[7:5] && cpu_wr && !cpu_ds[0]) begin
                 kbd_matrix_latched[{cpu_addr[4:1], 4'b1000} +: 8] <= kbd_matrix_latched[{cpu_addr[4:1], 4'b1000} +: 8] & ~cpu_dout[7:0];

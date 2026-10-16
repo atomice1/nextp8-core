@@ -34,8 +34,17 @@ module keyboard #(
     output wire ps2_data_out,
 
     // Keyboard matrix output
-    output wire [255:0] matrix
+    output wire [255:0] matrix,
+
+    // LED status input (3-bit: bit 0=Scroll Lock, bit 1=Num Lock, bit 2=Caps Lock)
+    // This signal is synchronized from mclk domain via CDC in nextp8_top
+    input  wire [2:0] led_status
 );
+
+reg [2:0] led_status_prev;
+reg ps2_led_status_changed;
+
+assign ps2_led_status_changed = (led_status_prev != led_status);
 
 reg [255:0] p8matrix;
 
@@ -69,6 +78,12 @@ localparam INIT_SEND_F4      = 5'd14;
 localparam INIT_WAIT_ACK_F4  = 5'd15;
 localparam INIT_DONE         = 5'd16;
 
+// LED status transmission states (used after INIT_DONE)
+localparam LED_SEND_CMD      = 5'd17;
+localparam LED_WAIT_CMD_ACK  = 5'd18;
+localparam LED_SEND_DATA     = 5'd19;
+localparam LED_WAIT_DATA_ACK = 5'd20;
+
 localparam [7:0] RESP_ACK     = 8'hFA;
 localparam [7:0] RESP_RESEND  = 8'hFE;
 localparam [7:0] RESP_BAT_OK  = 8'hAA;
@@ -93,8 +108,12 @@ always @(posedge clk) begin
         init_state <= INIT_IDLE;
         init_counter <= 20'd0;
         tx_start <= 1'b0;
+        led_status_prev <= 3'd0;
     end else begin
         tx_start <= 1'b0;  // Default
+
+        // Edge detection for LED status change
+        led_status_prev <= led_status;
 
         case (init_state)
             INIT_IDLE: begin
@@ -239,7 +258,54 @@ always @(posedge clk) begin
 
             INIT_DONE: begin
                 // Initialization complete, stay here
-                init_state <= INIT_DONE;
+                // Check if LED status has changed (detected in keyboard.sv)
+                if (ps2_led_status_changed) begin
+                    init_state <= LED_SEND_CMD;
+                end else begin
+                    init_state <= INIT_DONE;
+                end
+            end
+
+            LED_SEND_CMD: begin
+                // Send 0xED (Set Status Indicators command)
+                if (!tx_busy) begin
+                    tx_data <= CMD_SET_LED;
+                    tx_start <= 1'b1;
+                    init_state <= LED_WAIT_CMD_ACK;
+                end
+            end
+
+            LED_WAIT_CMD_ACK: begin
+                if (valid) begin
+                    if (rx_byte == RESP_ACK) begin
+                        init_state <= LED_SEND_DATA;
+                    end else if (rx_byte == RESP_RESEND) begin
+                        init_state <= LED_SEND_CMD;  // Resend command
+                    end else begin
+                        // Ignore other bytes, wait for ACK
+                    end
+                end
+            end
+
+            LED_SEND_DATA: begin
+                // Send LED status byte (bits [2:0] = LED states)
+                if (!tx_busy) begin
+                    tx_data <= led_status;
+                    tx_start <= 1'b1;
+                    init_state <= LED_WAIT_DATA_ACK;
+                end
+            end
+
+            LED_WAIT_DATA_ACK: begin
+                if (valid) begin
+                    if (rx_byte == RESP_ACK) begin
+                        init_state <= INIT_DONE;
+                    end else if (rx_byte == RESP_RESEND) begin
+                        init_state <= LED_SEND_DATA;  // Resend data
+                    end else begin
+                        // Ignore other bytes, wait for ACK
+                    end
+                end
             end
 
             default: begin
