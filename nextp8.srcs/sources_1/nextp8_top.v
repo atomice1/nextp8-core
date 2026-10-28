@@ -183,6 +183,7 @@ localparam [7:0] ADDR_HIGH_COLOR_MODE          = 8'hA3;
 localparam [7:0] ADDR_KEY_EVENT_QUEUE_HI       = 8'hA8;
 localparam [7:0] ADDR_KEY_EVENT_QUEUE_LO       = 8'hAa;
 localparam [7:0] ADDR_PS2_LED_STATUS           = 8'hAD;
+localparam [7:0] ADDR_VOLUME_CONTROL           = 8'hB1;
 
 reg [15:0] params = 16'd0;
 reg [5:0] post_code_cpu = 6'd3;
@@ -459,6 +460,10 @@ reg da_mono=0;  // mclk domain (written by CPU)
 // CDC synchronizer for da_address status readback (clk65 -> mclk)
 (* ASYNC_REG = "TRUE" *) reg [12:0] da_address_mclk_d, da_address_mclk_q;  // mclk domain
 
+// Volume control register (mclk -> clk65 CDC)
+reg [7:0] volume_control=8'h80;  // mclk domain (written by CPU), default 0x80
+(* ASYNC_REG = "TRUE" *) reg [7:0] volume_control_65_d, volume_control_65_q;  // clk65 domain
+
 // Dual-port BRAM: Port A = clk65 (audio playback), Port B = mclk (CPU access)
 (* ram_style = "block" *) reg [15:0] da_memory [0:8191];
 reg [15:0] da_memory_cpu_rdata; // Registered BRAM read output for CPU access
@@ -485,12 +490,25 @@ end
 always @(posedge clk65)
 begin
     // CDC synchronizers for control signals (mclk -> clk65)
-    da_period_65_d <= da_period;
-    da_period_65_q <= da_period_65_d;
-    da_start_65_d <= da_start;
-    da_start_65_q <= da_start_65_d;
-    da_mono_65_d <= da_mono;
-    da_mono_65_q <= da_mono_65_d;
+    if (reset65_q) begin
+        da_period_65_d <= 16'd0;
+        da_period_65_q <= 16'd0;
+        da_start_65_d <= 1'b0;
+        da_start_65_q <= 1'b0;
+        da_mono_65_d <= 1'b0;
+        da_mono_65_q <= 1'b0;
+        volume_control_65_d <= 8'h80;
+        volume_control_65_q <= 8'h80;
+    end else begin
+        da_period_65_d <= da_period;
+        da_period_65_q <= da_period_65_d;
+        da_start_65_d <= da_start;
+        da_start_65_q <= da_start_65_d;
+        da_mono_65_d <= da_mono;
+        da_mono_65_q <= da_mono_65_d;
+        volume_control_65_d <= volume_control;
+        volume_control_65_q <= volume_control_65_d;
+    end
 
     // Audio playback counter
     if (da_cnt>16'd0) begin
@@ -1969,6 +1987,8 @@ begin
             // --------------- digital audio -----------------------------------------------------------
             if (cpu_addr[7:1]==ADDR_DA_CONTROL[7:1] && cpu_wr ) begin da_start <= cpu_dout[0]; da_mono<= cpu_dout[8]; end
             if (cpu_addr[7:1]==ADDR_DA_PERIOD[7:1] && cpu_wr ) begin da_period <= cpu_dout; end
+            //-------------- volume control ------------------------------------------------------------
+            if (cpu_addr[7:1]==ADDR_VOLUME_CONTROL[7:1] && cpu_wr ) volume_control <= cpu_dout;
             //------------- keyboard event queue clear ----------------
             if (cpu_addr[7:1]==ADDR_KEY_EVENT_QUEUE_LO[7:1] && cpu_wr) begin kbd_queue_clear_req <= 1'b1; end
             //------------- PS/2 keyboard LED status (write-only) ----------------
@@ -2026,22 +2046,39 @@ wire [15:0] pcm_audio_L,pcm_audio_R;  // clk65 domain
 
 always @(posedge clk65) begin
     // Video signals (clk_video -> clk65)
-    video_r_d <= video_r;
-    video_r_q <= video_r_d;
-    video_g_d <= video_g;
-    video_g_q <= video_g_d;
-    video_b_d <= video_b;
-    video_b_q <= video_b_d;
-    iblank_d <= iblank;
-    iblank_q <= iblank_d;
-    video_hs_d <= video_hs;
-    video_hs_q <= video_hs_d;
-    video_vs_d <= video_vs;
-    video_vs_q <= video_vs_d;
+    if (reset65_q) begin
+        video_r_d <= 8'd0;
+        video_r_q <= 8'd0;
+        video_g_d <= 8'd0;
+        video_g_q <= 8'd0;
+        video_b_d <= 8'd0;
+        video_b_q <= 8'd0;
+        iblank_d <= 1'b0;
+        iblank_q <= 1'b0;
+        video_hs_d <= 1'b0;
+        video_hs_q <= 1'b0;
+        video_vs_d <= 1'b0;
+        video_vs_q <= 1'b0;
+        p8audio_pcm_out_65_d <= {(P8_PCM_WID){1'b0}};
+        p8audio_pcm_out_65_q <= {(P8_PCM_WID){1'b0}};
+    end else begin
+        video_r_d <= video_r;
+        video_r_q <= video_r_d;
+        video_g_d <= video_g;
+        video_g_q <= video_g_d;
+        video_b_d <= video_b;
+        video_b_q <= video_b_d;
+        iblank_d <= iblank;
+        iblank_q <= iblank_d;
+        video_hs_d <= video_hs;
+        video_hs_q <= video_hs_d;
+        video_vs_d <= video_vs;
+        video_vs_q <= video_vs_d;
 
-    // P8 audio PCM (clk_pcm -> clk65)
-    p8audio_pcm_out_65_d <= p8audio_pcm_out;
-    p8audio_pcm_out_65_q <= p8audio_pcm_out_65_d;
+        // P8 audio PCM (clk_pcm -> clk65)
+        p8audio_pcm_out_65_d <= p8audio_pcm_out;
+        p8audio_pcm_out_65_q <= p8audio_pcm_out_65_d;
+    end
 end
 
 // VGA outputs use clk65 domain CDC synchronizers
@@ -2058,12 +2095,22 @@ assign rgb_b_o = video_b_q[7:4];
 // Flip the MSB (bit 11 for 12-bit) to convert between signed and unsigned
 wire [P8_PCM_WID-1:0] p8audio_unsigned = p8audio_pcm_out_65_q ^ {1'b1, {(P8_PCM_WID-1){1'b0}}};
 
-// Mix digital audio (da_playing) with P8 audio (p8audio_pcm_out)
+// Audio mixing
+wire da_audio_l_raw = da_mono_65_q ? da_data : {da_data[7:0], 8'd0};
+wire da_audio_r_raw = da_mono_65_q ? da_data : {da_data[15:8], 8'd0};
+wire da_audio_l = da_playing ? da_audio_l_raw : 0;
+wire da_audio_r = da_playing ? da_audio_r_raw : 0;
 // P8 audio is mono, send to both channels
-assign pcm_audio_L = (da_playing ? (da_mono_65_q ? da_data : {da_data[7:0], 8'd0}) : 16'd0) +
-                     {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
-assign pcm_audio_R = (da_playing ? (da_mono_65_q ? da_data : {da_data[15:8], 8'd0}) : 16'd0) +
-                     {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
+wire p8audio_extended = {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
+// Mix digital audio with P8 audio
+wire mixed_l = da_audio_l + p8audio_extended;
+wire mixed_r = da_audio_r + p8audio_extended;
+wire mixed_l_extended = {8'd0, mixed_l};
+wire mixed_r_extended = {8'd0, mixed_r};
+
+// Apply volume scaling to the combined audio
+assign pcm_audio_L = (mixed_l_extended * volume_control_65_q) >> 8;
+assign pcm_audio_R = (mixed_r_extended * volume_control_65_q) >> 8;
 
 hdmi_out_xilinx hdmiqout (
     .clock_pixel_i     (clk65),
