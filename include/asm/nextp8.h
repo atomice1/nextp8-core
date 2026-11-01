@@ -60,6 +60,9 @@
 #define _MOUSE_BUTTONS_LATCHED (_MEMIO_BASE + 0x59)
 #define _KEYBOARD_MATRIX    (_MEMIO_BASE + 0x60)
 #define _KEYBOARD_MATRIX_LATCHED (_MEMIO_BASE + 0x80)
+#define _SCREEN_TRANSFORM   (_MEMIO_BASE + 0xa1)
+#define _HIGH_COLOUR_MODE   (_MEMIO_BASE + 0xa3)
+#define _PS2_LED_STATUS     (_MEMIO_BASE + 0xad)
 #define _KEYBOARD_EVENT_QUEUE_LO  (_MEMIO_BASE + 0xaa)
 #define _KEYBOARD_EVENT_QUEUE_HI  (_MEMIO_BASE + 0xa8)
 #define _VOLUME_CONTROL     (_MEMIO_BASE + 0xb1)
@@ -90,6 +93,7 @@
 #define _P8AUDIO_STAT54        (_P8AUDIO_BASE + 0x30)
 #define _P8AUDIO_STAT55        (_P8AUDIO_BASE + 0x32)
 #define _P8AUDIO_STAT56        (_P8AUDIO_BASE + 0x34)
+#define _P8AUDIO_STAT57        (_P8AUDIO_BASE + 0x36)
 
 #define _DA_MEMORY_BASE     0xc0c000
 #define _DA_MEMORY_SIZE     16384
@@ -100,6 +104,9 @@
 #define _OVERLAY_BACK_BUFFER_BASE  0xc04000
 #define _OVERLAY_FRONT_BUFFER_BASE 0xc06000
 #define _PALETTE_BASE       0xc08000
+#define _SECONDARY_PALETTE_BASE 0xc08030
+#define _HIGH_COLOUR_BITFIELD_BASE 0xc08040
+
 #define _FRAME_BUFFER_SIZE  8192 // 0x2000
 #define _OVERLAY_ENABLE_BIT 0x40
 #define _OVERLAY_TRANSPARENT_MASK 0xf
@@ -109,6 +116,17 @@
 #define _FONT_CHAR_WIDTH    4
 #define _FONT_CHAR_HEIGHT   5
 #define _FONT_LINE_HEIGHT   (_FONT_CHAR_HEIGHT + 1)
+
+/* UART Control/Status Bits */
+#define _UART_STATUS_DATA_READY    (1 << 0)    /* Read: Data available */
+#define _UART_STATUS_READY         (1 << 1)    /* Read: TX ready */
+#define _UART_STATUS_READ_ACK      (1 << 2)    /* Read: Read acknowledged */
+#define _UART_STATUS_WRITE_ACK     (1 << 3)    /* Read: Write acknowledged */
+#define _UART_CTRL_WRITE_STROBE    (1 << 0)    /* Write: Strobe to send */
+#define _UART_CTRL_READ_STROBE     (1 << 1)    /* Write: Strobe to read */
+
+/* UART Baud Rate Dividers (for 115200 baud with ~11 MHz clock) */
+#define _UART_BAUD_115200          95          /* 11000000 / (115200 * 16) ≈ 95 */
 
 #define _TUBE_STDOUT        0xfffffe
 #define _TUBE_STDERR        0xffffff
