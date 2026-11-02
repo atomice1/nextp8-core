@@ -45,7 +45,7 @@ _start:
     /* Initialize stack pointer */
     move.l  #0x00010000, %sp
 
-    /* POST 1: Starting I2C RTC test */
+    /* POST 5: Starting I2C RTC test */
     move.b  #1, _POST_CODE
 
     /* Read date/month/year from DS1307 RTC via I2C */
@@ -58,7 +58,7 @@ wait_idle:
     btst    #0, %d7
     bne.s   wait_idle
 
-    /* POST 2: I2C idle, starting sequence */
+    /* POST 4: I2C idle, starting sequence */
     move.b  #2, _POST_CODE
 
     /* Cmd1: write register address 0x04 (date) */
@@ -71,7 +71,7 @@ c1_rise:
     btst    #1, %d7
     bne     fail
 
-    /* POST 3: Cmd1 latched, Cmd2 (read date) */
+    /* POST 5: Cmd1 latched, Cmd2 (read date) */
     move.b  #3, _POST_CODE
 
     /* Cmd2: read date */

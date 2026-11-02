@@ -338,8 +338,8 @@ initial begin
     verify_mouse_init();
 
     // Wait for POST code indicating mouse test ready
-    $display("Time %t: Waiting for POST code 7 (waiting for TEST_1)", $time);
-    wait(postcode_o == 6'd7);
+    $display("Time %t: Waiting for POST code 9 (waiting for TEST_1)", $time);
+    wait(postcode_o == 6'd9);
     $display("Time %t: ROM waiting for mouse movement TEST_1", $time);
     #10000; // 10us delay
 
@@ -347,13 +347,13 @@ initial begin
     $display("Time %t: Sending mouse movement: X=+10, Y=+5", $time);
     send_mouse_movement(1'b0, 1'b0, 1'b0, 9'sd10, 9'sd5, 4'sd0);
 
-    // Wait for POST code 10 (movement detected)
-    wait(postcode_o == 6'd10);
+    // Wait for POST code 12 (movement detected)
+    wait(postcode_o == 6'd12);
     $display("Time %t: ROM detected movement", $time);
     #10000;
 
-    // Wait for POST code 12 (waiting for TEST_2)
-    wait(postcode_o == 6'd12);
+    // Wait for POST code 14 (waiting for TEST_2)
+    wait(postcode_o == 6'd14);
     $display("Time %t: ROM waiting for mouse button TEST_2", $time);
     #10000;
 
@@ -361,8 +361,8 @@ initial begin
     $display("Time %t: Sending mouse movement with left button: X=+5, Y=-3", $time);
     send_mouse_movement(1'b1, 1'b0, 1'b0, 9'sd5, -9'sd3, 4'sd0);
 
-    // Wait for POST code 13 (button detected)
-    wait(postcode_o == 6'd13);
+    // Wait for POST code 15 (button detected)
+    wait(postcode_o == 6'd15);
     $display("Time %t: ROM detected left button press", $time);
     #100000; // Wait 100μs for button state to stabilize
 
@@ -370,13 +370,13 @@ initial begin
     $display("Time %t: Releasing mouse button and moving: X=-2, Y=+2", $time);
     send_mouse_movement(1'b0, 1'b0, 1'b0, -9'sd2, 9'sd2, 4'sd0);
 
-    // Wait for POST code 14 (button released)
-    wait(postcode_o == 6'd14);
+    // Wait for POST code 16 (button released)
+    wait(postcode_o == 6'd16);
     $display("Time %t: ROM detected left button release", $time);
     #10000;
 
-    // Wait for POST code 20 (waiting for TEST_3 - right button)
-    wait(postcode_o == 6'd20);
+    // Wait for POST code 22 (waiting for TEST_3 - right button)
+    wait(postcode_o == 6'd22);
     $display("Time %t: ROM waiting for right button TEST_3", $time);
     #100000; // Wait 100μs before sending
 
@@ -384,8 +384,8 @@ initial begin
     $display("Time %t: Sending mouse movement with right button: X=+1, Y=+1", $time);
     send_mouse_movement(1'b0, 1'b1, 1'b0, 9'sd1, 9'sd1, 4'sd0);
 
-    // Wait for POST code 21 (button detected)
-    wait(postcode_o == 6'd21);
+    // Wait for POST code 23 (button detected)
+    wait(postcode_o == 6'd23);
     $display("Time %t: ROM detected right button press", $time);
     #100000; // Wait 100μs for button state to stabilize
     // Send mouse packet with right button pressed
@@ -397,8 +397,8 @@ initial begin
     $display("Time %t: Releasing right button", $time);
     send_mouse_movement(1'b0, 1'b0, 1'b0, 9'sd0, 9'sd0, 4'sd0);
 
-    // Wait for POST code 30 (all tests passed)
-    wait(postcode_o == 6'd30);
+    // Wait for POST code 32 (all tests passed)
+    wait(postcode_o == 6'd32);
     $display("Time %t: All mouse tests passed!", $time);
     #10000;
     $finish(0);

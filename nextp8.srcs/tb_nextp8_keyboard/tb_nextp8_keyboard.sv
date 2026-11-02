@@ -444,30 +444,30 @@ initial begin
     $display("======================================");
 
     // Wait for system to boot and keyboard init to start
-    wait(postcode_o >= 6'd6);
-    #100000; // 100us settle after POST code 6
+    wait(postcode_o >= 6'd8);
+    #100000; // 100us settle after POST code 8
 
     // First, verify the initialization sequence
     verify_init_sequence();
 
-    // Wait for POST code 7 (waiting for first key)
-    wait(postcode_o == 6'd7);
+    // Wait for POST code 9 (waiting for first key)
+    wait(postcode_o == 6'd9);
     $display("Time %t: ROM waiting for TEST_KEY_1 (USB HID 0x04 = A key, PS/2 0x1C)", $time);
     #10000; // 10us delay
 
     // Press TEST_KEY_1 (USB HID 0x04 = A key, PS/2 scancode 0x1C)
     ps2_press_key(8'h1C);
 
-    // Wait for POST code 10 (waiting for key release)
-    wait(postcode_o == 6'd10);
+    // Wait for POST code 12 (waiting for key release)
+    wait(postcode_o == 6'd12);
     $display("Time %t: ROM detected key, waiting for release", $time);
     #10000;
 
     // Release TEST_KEY_1
     ps2_release_key(8'h1C);
 
-    // Wait for POST code 13 (waiting for second key)
-    wait(postcode_o == 6'd13);
+    // Wait for POST code 15 (waiting for second key)
+    wait(postcode_o == 6'd15);
     $display("Time %t: ROM waiting for TEST_KEY_2 (USB HID 0x07 = D key, PS/2 0x23)", $time);
     #10000;
 
@@ -475,68 +475,68 @@ initial begin
     // Map scancode to membrane position (example: row 1, col 2)
     membrane_press_key(3'd1, 3'd2);
 
-    // Wait for POST code 14
-    wait(postcode_o == 6'd14);
+    // Wait for POST code 16
+    wait(postcode_o == 6'd16);
     $display("Time %t: ROM detected second key", $time);
     #10000;
 
     // Release TEST_KEY_2
     membrane_release_key(3'd1, 3'd2);
 
-    // Wait for POST code 22 (new: queue cleared by ROM)
-    wait(postcode_o == 6'd22);
+    // Wait for POST code 24 (new: queue cleared by ROM)
+    wait(postcode_o == 6'd24);
     $display("Time %t: ROM cleared event queue", $time);
 
-    // Wait for POST code 23 (new: empty queue returns 0)
-    wait(postcode_o == 6'd23);
+    // Wait for POST code 25 (new: empty queue returns 0)
+    wait(postcode_o == 6'd25);
     $display("Time %t: ROM verified empty queue returns 0", $time);
 
     // Press TEST_KEY_1 to trigger press event
     ps2_press_key(8'h1C);
     #1000;
 
-    // Wait for POST code 24 (new: key detected in regular matrix for queue test)
-    wait(postcode_o == 6'd24);
+    // Wait for POST code 26 (new: key detected in regular matrix for queue test)
+    wait(postcode_o == 6'd26);
     $display("Time %t: ROM detected key for queue test", $time);
 
-    // Wait for POST code 25 (new: key press event received)
-    wait(postcode_o == 6'd25);
+    // Wait for POST code 27 (new: key press event received)
+    wait(postcode_o == 6'd27);
     $display("Time %t: ROM received key press event", $time);
 
     // Release TEST_KEY_1 to trigger release event
     ps2_release_key(8'h1C);
     #1000;
 
-    // Wait for POST code 27 (new: key released from regular matrix)
-    wait(postcode_o == 6'd27);
+    // Wait for POST code 29 (new: key released from regular matrix)
+    wait(postcode_o == 6'd29);
     $display("Time %t: ROM waiting for key release event", $time);
 
-    // Wait for POST code 28 (new: key release event received)
-    wait(postcode_o == 6'd28);
+    // Wait for POST code 30 (new: key release event received)
+    wait(postcode_o == 6'd30);
     $display("Time %t: ROM received key release event", $time);
 
-    // Wait for POST code 30 (new: waiting for key press to add to queue)
-    wait(postcode_o == 6'd30);
+    // Wait for POST code 32 (new: waiting for key press to add to queue)
+    wait(postcode_o == 6'd32);
     $display("Time %t: ROM waiting for key press to add to queue", $time);
 
     // Press a key to add to queue
     membrane_press_key(3'd3, 3'd1);
     #1000;
 
-    // Wait for POST code 31 (new: key press detected)
-    wait(postcode_o == 6'd31);
+    // Wait for POST code 33 (new: key press detected)
+    wait(postcode_o == 6'd33);
     $display("Time %t: ROM detected key press", $time);
 
-    // Wait for POST code 32 (new: event in queue verified)
-    wait(postcode_o == 6'd32);
+    // Wait for POST code 34 (new: event in queue verified)
+    wait(postcode_o == 6'd34);
     $display("Time %t: ROM verified event in queue", $time);
 
-    // Wait for POST code 34 (new: queue clear verified)
-    wait(postcode_o == 6'd34);
+    // Wait for POST code 36 (new: queue clear verified)
+    wait(postcode_o == 6'd36);
     $display("Time %t: ROM verified queue cleared", $time);
 
-    // Wait for POST code 35 (new: latched key cleared)
-    wait(postcode_o == 6'd35);
+    // Wait for POST code 37 (new: latched key cleared)
+    wait(postcode_o == 6'd37);
     $display("Time %t: ROM latched key cleared", $time);
 
     // Wait for test completion (POST 40 = success with new event queue tests)

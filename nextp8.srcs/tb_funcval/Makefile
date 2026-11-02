@@ -132,10 +132,14 @@ compile_vhdl: $(VHDL_SOURCES)
 	@echo ""
 
 # Compile Verilog sources
-compile_verilog: compile_vhdl $(VERILOG_SOURCES)
+compile_verilog: compile_vhdl bootstrap_rom.mem $(VERILOG_SOURCES)
 	@echo "=== Compiling Verilog sources ==="
 	@$(XVLOG) $(XVLOG_FLAGS) --work work $(VERILOG_SOURCES)
 	@echo ""
+
+bootstrap_rom.mem: ../sources_1/rom/bootstrap_rom.mem
+	@echo "Copying bootstrap_rom.mem..."
+	@cp -u $< $@
 
 # Compile IP simulation netlists
 compile_ip: compile_verilog $(IP_SOURCES)

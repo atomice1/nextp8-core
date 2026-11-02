@@ -288,9 +288,9 @@ module tb_nextp8_p8audio;
     localparam integer TEST_DURATION_SAMPLES = 10; // Minimal test - DMA should complete by sample 10
 
     initial begin
-        // Wait for post code 6 here (p8audio init)
-        wait (postcode_o == 6);
-        $display("[%0t] Reached postcode 6 (p8audio init), postcode=%d", $time, postcode_o);
+        // Wait for post code 8 here (p8audio init)
+        wait (postcode_o == 8);
+        $display("[%0t] Reached postcode 8 (p8audio init), postcode=%d", $time, postcode_o);
 
         // Open WAV file for PCM capture
         wav_file = $fopen("tb_nextp8_p8audio_out.wav", "wb");

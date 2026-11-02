@@ -8,7 +8,7 @@
 CART ?= tb_p8audio_sfx.p8
 
 # Timeout for simulation (seconds)
-TIMEOUT ?= 30
+TIMEOUT ?= 60
 
 # Source files
 SOURCES_DIR = ../sources_1
@@ -80,7 +80,7 @@ rom:
 
 # Compile and elaborate
 .PHONY: compile
-compile:
+compile: bootstrap_rom.mem
 	@echo "Compiling sources..."
 	$(XVLOG) --sv $(TESTBENCH)
 	$(XVLOG) -d SIMULATION $(VERILOG_SOURCES)
@@ -93,6 +93,10 @@ compile:
 		-L unisims_ver -L unimacro_ver -L secureip \
 		-L blk_mem_gen_v8_4_11 -L xpm \
 		glbl
+
+bootstrap_rom.mem: ../sources_1/rom/bootstrap_rom.mem
+	@echo "Copying bootstrap_rom.mem..."
+	@cp -u $< $@
 
 # Run simulation
 .PHONY: sim

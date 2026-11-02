@@ -25,7 +25,7 @@ LST = memtest.lst
 
 .PHONY: all clean
 
-all: $(MEM)
+all: $(MEM) bootstrap_rom.mem
 
 # Preprocess assembly source to expand #include directives
 $(PREPROCESSED): $(SRC)
@@ -47,9 +47,14 @@ $(BIN): $(ELF)
 $(LST): $(ELF)
 	$(OBJDUMP) -d $< > $@
 
+# Copy bootstrap ROM from nextp8-core sources
+bootstrap_rom.mem:
+	@echo "Copying bootstrap_rom.mem..."
+	@cp -u ../sources_1/rom/bootstrap_rom.mem $@
+
 # Convert to memory hex file
 # The .mem file format is word-addressed hex format for $readmemh
-$(MEM): $(BIN) $(LST)
+$(MEM): $(BIN) $(LST) bootstrap_rom.mem
 	@echo "Converting binary to .mem format..."
 	@od -v -w2 -Ax -tx2 --endian=big $< | cut -d' ' -f2 -s > $@
 	@echo "ROM created: $@"

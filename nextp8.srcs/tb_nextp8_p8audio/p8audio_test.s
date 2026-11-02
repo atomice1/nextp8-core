@@ -18,8 +18,8 @@ _start:
     /* Initialize stack pointer */
     move.l  #0x00010000, %sp
 
-    /* Signal: Initializing p8audio (post_code = 4) */
-    move.b  #4, _POST_CODE
+    /* Signal: Initializing p8audio (post_code = 6) */
+    move.b  #6, _POST_CODE
 
     /* Configure SFX base address using sfx_data label */
     move.l  #sfx_data, %d0         /* Load address of sfx_data into d0 */
@@ -31,8 +31,8 @@ _start:
     /* Enable p8audio: CTRL.RUN = 1 */
     move.w  #0x0001, _P8AUDIO_CTRL
 
-    /* Signal: Configuration complete (post_code = 5) */
-    move.b  #5, _POST_CODE
+    /* Signal: Configuration complete (post_code = 7) */
+    move.b  #7, _POST_CODE
 
     /* Trigger SFX 8 on channel 0 with full length
      * SFX_CMD format:
@@ -46,8 +46,8 @@ _start:
     /* Set SFX length = 0 (play full SFX) */
     move.w  #0, _P8AUDIO_SFX_LEN
 
-    /* Signal: SFX triggered (post_code = 6) */
-    move.b  #6, _POST_CODE
+    /* Signal: SFX triggered (post_code = 8) */
+    move.b  #8, _POST_CODE
 
     /* Wait a bit for SFX to play */
     move.l  #0x100000, %d0
@@ -55,8 +55,8 @@ wait_loop:
     subq.l  #1, %d0
     bne     wait_loop
 
-    /* Signal: Test complete (post_code = 7) */
-    move.b  #7, _POST_CODE
+    /* Signal: Test complete (post_code = 9) */
+    move.b  #9, _POST_CODE
 
     /* Loop forever */
 infinite_loop:

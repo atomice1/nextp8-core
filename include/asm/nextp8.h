@@ -66,6 +66,7 @@
 #define _KEYBOARD_EVENT_QUEUE_LO  (_MEMIO_BASE + 0xaa)
 #define _KEYBOARD_EVENT_QUEUE_HI  (_MEMIO_BASE + 0xa8)
 #define _VOLUME_CONTROL     (_MEMIO_BASE + 0xb1)
+#define _ROM_OVERLAY_CONTROL (_MEMIO_BASE + 0xb3)
 
 #define _P8AUDIO_BASE          0x800100
 #define _P8AUDIO_VERSION       (_P8AUDIO_BASE + 0x0)

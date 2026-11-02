@@ -42,14 +42,14 @@ _start:
     /* Initialize stack pointer */
     move.l  #0x00010000, %sp
 
-    /* POST 4: Starting memory tests */
-    move.b  #4, _POST_CODE
+    /* POST 6: Starting memory tests */
+    move.b  #6, _POST_CODE
 
     /*========================================
      * TEST 1: SRAM
      *========================================*/
-    /* POST 5: Testing SRAM */
-    move.b  #5, _POST_CODE
+    /* POST 7: Testing SRAM */
+    move.b  #7, _POST_CODE
     
     /* Write test value to SRAM */
     move.w  #TEST_VAL_1, SRAM_ADDR
@@ -67,8 +67,8 @@ _start:
     /*========================================
      * TEST 2: MMIO Debug Register
      *========================================*/
-    /* POST 6: Testing MMIO */
-    move.b  #6, _POST_CODE
+    /* POST 8: Testing MMIO */
+    move.b  #8, _POST_CODE
     
     /* Write test value to debug register */
     move.w  #TEST_VAL_2, _DEBUG_REG_LO
@@ -86,8 +86,8 @@ _start:
     /*========================================
      * TEST 3: Video RAM Back Buffer
      *========================================*/
-    /* POST 7: Testing VRAM back */
-    move.b  #7, _POST_CODE
+    /* POST 9: Testing VRAM back */
+    move.b  #9, _POST_CODE
     
     /* Write test value */
     move.w  #TEST_VAL_3, VRAM_BACK
@@ -105,8 +105,8 @@ _start:
     /*========================================
      * TEST 4: Video RAM Front Buffer
      *========================================*/
-    /* POST 8: Testing VRAM front */
-    move.b  #8, _POST_CODE
+    /* POST 10: Testing VRAM front */
+    move.b  #10, _POST_CODE
     
     /* Write test value */
     move.w  #TEST_VAL_4, VRAM_FRONT
@@ -124,8 +124,8 @@ _start:
     /*========================================
      * TEST 5: Video RAM Overlay Back
      *========================================*/
-    /* POST 9: Testing VRAM overlay back */
-    move.b  #9, _POST_CODE
+    /* POST 11: Testing VRAM overlay back */
+    move.b  #11, _POST_CODE
     
     /* Write test value */
     move.w  #TEST_VAL_5, VRAM_OV_BACK
@@ -143,8 +143,8 @@ _start:
     /*========================================
      * TEST 6: Video RAM Overlay Front
      *========================================*/
-    /* POST 10: Testing VRAM overlay front */
-    move.b  #10, _POST_CODE
+    /* POST 12: Testing VRAM overlay front */
+    move.b  #12, _POST_CODE
     
     /* Write test value */
     move.w  #TEST_VAL_6, VRAM_OV_FRONT
@@ -162,8 +162,8 @@ _start:
     /*========================================
      * TEST 7: Palette RAM
      *========================================*/
-    /* POST 11: Testing palette RAM */
-    move.b  #11, _POST_CODE
+    /* POST 13: Testing palette RAM */
+    move.b  #13, _POST_CODE
     
     /* Write test value */
     move.w  #TEST_VAL_7, PAL_RAM
@@ -181,8 +181,8 @@ _start:
     /*========================================
      * TEST 8: Digital Audio RAM
      *========================================*/
-    /* POST 12: Testing digital audio RAM */
-    move.b  #12, _POST_CODE
+    /* POST 14: Testing digital audio RAM */
+    move.b  #14, _POST_CODE
     
     /* Write test value */
     move.w  #TEST_VAL_8, DA_RAM
@@ -200,8 +200,8 @@ _start:
     /*========================================
      * ALL TESTS PASSED
      *========================================*/
-    /* POST 13: All tests passed */
-    move.b  #13, _POST_CODE
+    /* POST 15: All tests passed */
+    move.b  #15, _POST_CODE
     
     bra     success_loop
 

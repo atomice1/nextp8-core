@@ -85,11 +85,15 @@ compile_vhdl:
 	@echo ""
 
 # Compile Verilog sources
-compile_verilog: compile_vhdl
+compile_verilog: bootstrap_rom.mem compile_vhdl
 	@echo "=== Compiling Verilog/SystemVerilog sources ==="
 	$(XVLOG) $(IP_SOURCES) $(VERILOG_SOURCES)
 	$(XVLOG) --sv $(SYSTEMVERILOG_SOURCES)
 	@echo ""
+
+bootstrap_rom.mem: bootstrap_rom.mem
+	@echo "Copying bootstrap_rom.mem..."
+	@cp -u $< $@
 
 # Elaborate design
 elaborate: compile_verilog

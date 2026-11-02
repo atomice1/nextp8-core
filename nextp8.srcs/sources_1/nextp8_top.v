@@ -184,6 +184,7 @@ localparam [7:0] ADDR_KEY_EVENT_QUEUE_HI       = 8'hA8;
 localparam [7:0] ADDR_KEY_EVENT_QUEUE_LO       = 8'hAa;
 localparam [7:0] ADDR_PS2_LED_STATUS           = 8'hAD;
 localparam [7:0] ADDR_VOLUME_CONTROL           = 8'hB1;
+localparam [7:0] ADDR_ROM_OVERLAY_CONTROL      = 8'hB3;
 
 reg [15:0] params = 16'd0;
 reg [5:0] post_code_cpu = 6'd3;
@@ -333,14 +334,22 @@ wire cpu_wr = (cpu_busstate == 2'b11) && !cpu_rw;
 wire cpu_idle = (cpu_busstate == 2'b01);
 reg [2:0] estate =3'b000;
 
+// ROM overlay control (declared early since used in wire expressions below)
+reg rom_overlay_enabled = 1'b1;
+
 // address decoding
 wire cpu_act = cpu_rd || cpu_wr;
 
-wire cpu_ram = cpu_addr[23:22] == 2'b00;
-wire cpu_rom = 1'b0;
-wire cpu_mem = cpu_ram || cpu_rom;
-wire sram_access = (estate == 3'b000 && cpu_mem && !cpu_idle);
+// ROM overlay at address 0 disables SRAM access - ROM takes priority
+wire rom_0_active = rom_overlay_enabled && cpu_addr[23:16] == 8'h00;
+wire cpu_ram = cpu_addr[23:22] == 2'b00 && !rom_0_active;
+// ROM access: either 0xf00000 range OR 0x00000000 range with overlay enabled
+wire cpu_rom = (cpu_addr[23:16] == 8'hf0) || rom_0_active;
+wire sram_access = (estate == 3'b000 && cpu_ram && !cpu_idle && !rom_0_active);
 reg [15:0] sram_rdata;  // SRAM read data latched on falling edge
+
+reg [15:0] rom_rdata;  // ROM read data (3-cycle access)
+
 wire memio_rd = cpu_act && (cpu_addr[23:20] == 4'b1000);
 wire memio_go = (estate == 3'b001);
 wire p8audio_mem = memio_rd && cpu_addr[8];                              // $800100 - $8001ff
@@ -378,12 +387,12 @@ wire hc_bf_write_en = hc_bf_mem && cpu_wr;
 wire hc_bf_sel = ~vfront;    // Always write to back buffer
 
 // demultiplex the various data sources
-// For SRAM (cpu_mem) in state 000: use sram_rdata latched on falling edge (1-cycle access)
-// For MMIO/BRAM (!cpu_mem): use rdata from state 001/010 (3-cycle access)
+// For SRAM (cpu_ram) in state 000: use sram_rdata latched on falling edge (1-cycle access)
+// For MMIO/BRAM/ROM (!cpu_ram): use rdata from state 001/010 (3-cycle access)
 wire [15:0] cpu_din =
-    memio_rd?{ memio_out}:
+    memio_rd ? {memio_out} :
     sram_access ? sram_rdata :
-    (pal_mem || da_mem || vid_mem) ? rdata :
+    (cpu_rom || pal_mem || da_mem || vid_mem) ? rdata :
     16'hffff;
 
 TG68KdotC_Kernel #(2,2,2,2,2,2,2,1)
@@ -409,6 +418,12 @@ tg68k (
 
 
 //-------------- audio port --------------------
+
+// Monitor ROM overlay state for debugging
+initial begin
+    //$monitor("[$time] ROM overlay: enabled=%b, estate=%03b, cpu_addr=0x%08h, cpu_din=0x%04h, rdata=0x%04h, cpu_rom=%b, sram_access=%b",
+    //    rom_overlay_enabled, estate, cpu_addr, cpu_din, rdata, cpu_rom, sram_access);
+end
 
 wire audioL,audioR;
 assign audioext_l_o = audioL;
@@ -467,6 +482,29 @@ reg [7:0] volume_control=8'h80;  // mclk domain (written by CPU), default 0x80
 // Dual-port BRAM: Port A = clk65 (audio playback), Port B = mclk (CPU access)
 (* ram_style = "block" *) reg [15:0] da_memory [0:8191];
 reg [15:0] da_memory_cpu_rdata; // Registered BRAM read output for CPU access
+
+// 1KiB ROM at 0xf00000 (512 words x 16 bits)
+(* ram_style = "block" *) reg [15:0] bootstrap_rom_mem [0:511];
+
+integer mem_fd;
+
+// Initialize ROM with bootstrap code
+initial begin
+    $display("[$time] Initializing bootstrap ROM from bootstrap_rom.mem");
+`ifdef XILINX_SIMULATOR
+    mem_fd = $fopen("bootstrap_rom.mem", "r");
+    if (mem_fd == 0) begin
+        $fatal(1, "[$time] ERROR: Bootstrap ROM init file bootstrap_rom.mem not found; aborting simulation");
+    end
+    $fclose(mem_fd);
+`endif
+    $readmemh("bootstrap_rom.mem", bootstrap_rom_mem);
+`ifdef XILINX_SIMULATOR
+    $display("[$time] bootstrap_rom.mem loaded: first 8 words = %04h %04h %04h %04h %04h %04h %04h %04h",
+        bootstrap_rom_mem[0], bootstrap_rom_mem[1], bootstrap_rom_mem[2], bootstrap_rom_mem[3],
+        bootstrap_rom_mem[4], bootstrap_rom_mem[5], bootstrap_rom_mem[6], bootstrap_rom_mem[7]);
+`endif
+end
 
 // Port A: Audio playback read (clk65 domain)
 always @(posedge clk65) begin
@@ -1251,7 +1289,7 @@ reg [1:0] rds;
 wire [ 1:0] sys_ds   =  ~cpu_ds;
 wire [15:0] sys_dout =  cpu_dout;
 wire        sys_wr   =  (cpu_wr && cpu_ram);
-wire        sys_oe   =  (cpu_rd && cpu_mem);
+wire        sys_oe   =  (cpu_rd && cpu_ram);
 
 // SRAM WE# control using dual-edge toggle mechanism
 reg sram_we_active = 1'b0;
@@ -1293,11 +1331,11 @@ assign ram_data_io = (sram_access && sys_wr) ? cpu_dout :
                      (ramwe ? 16'bZZZZZZZZZZZZZZZZ : rdout);
 
 // cpu_enable generation: combinational logic
-// For SRAM (cpu_mem): stays in state 000, cpu_enable HIGH (1-cycle access)
+// For SRAM (cpu_ram): stays in state 000, cpu_enable HIGH (1-cycle access)
 // For BRAM writes (da_mem/vid_mem/pal_mem && cpu_wr): stays in state 000, cpu_enable HIGH (1-cycle access, optimized)
-// For MMIO/BRAM reads (!cpu_mem): goes through 000->001->010 (3-cycle access)
+// For MMIO/BRAM/ROM reads (!cpu_ram): goes through 000->001->010 (3-cycle access)
 // Disabled permanently if cpu_shutdown flag is set (until next reset)
-wire cpu_enable = !cpu_shutdown && pll_locked && ((estate == 3'b000 && (cpu_idle || cpu_mem || ((da_mem || vid_mem || pal_mem) && cpu_wr))) || estate == 3'b010);
+wire cpu_enable = !cpu_shutdown && pll_locked && ((estate == 3'b000 && (cpu_idle || cpu_ram || ((da_mem || vid_mem || pal_mem) && cpu_wr))) || estate == 3'b010);
 
 // Latch SRAM data on falling edge of clock
 // This gives the SRAM time to respond to address changes while ensuring
@@ -1307,6 +1345,15 @@ always @(negedge mclk) begin
     // This breaks TG68K so set the inactive byte to 0 to ensure stable data is always present.
     sram_rdata[15:8] = (ram_ub_n_o && !ram_lb_n_o) ? 8'd0 : ram_data_io[15:8];
     sram_rdata[7:0]  = (ram_lb_n_o && !ram_ub_n_o) ? 8'd0 : ram_data_io[7:0];
+end
+
+always @(posedge mclk) begin
+    if (estate == 3'b000 || estate == 3'b010) begin
+        //$display("reading from address 0xf0%3x", cpu_addr[9:0]);
+    end else if (estate == 3'b001) begin
+        //$display("read value %4x", rom_rdata);
+    end
+    rom_rdata <= bootstrap_rom_mem[cpu_addr[9:1]];  // 9 bits for 1KiB ROM (512 words)
 end
 
 // P8 Audio DMA arbiter signals (depend on estate)
@@ -1362,7 +1409,7 @@ begin
                 end else if ((da_mem || vid_mem || pal_mem) && cpu_wr) begin
                     // BRAM write - optimized 1-cycle: stay in 000, write completes immediately
                     estate <= 3'b000;
-                end else if (!cpu_mem) begin
+                end else if (!cpu_ram) begin
                     // MMIO/BRAM read - use 3-cycle path (000->001->010)
                     estate <= 3'b001;
                 end else begin
@@ -1390,9 +1437,12 @@ begin
                 else if (overlay_back_mem || overlay_front_mem)
                     rdata <= vdout1_overlay;
             end
+            if (cpu_rom) begin
+                rdata <= rom_rdata;
+            end
             // cpu_enable will automatically go HIGH in state 010 (combinational)
             // TG68K samples data_in on rising_edge(clk) when clkena_in='1'
-            estate<=3'b010;
+            estate <= 3'b010;
             end
         3'b010: begin
             // Data valid, CPU sampled on rising edge entering this state
@@ -1400,8 +1450,8 @@ begin
             ramwe <= 1'b1;
             // vw1_main and vw1_overlay are combinatorial, no need to clear
             // Keep cpu_enable HIGH - state 000 will control it based on cpu_idle
-            estate<=3'b000;
-             end
+            estate <= 3'b000;
+        end
         3'b011: begin
             // DMA read cycle - data is valid on ram_data_io, ack asserted
             rdata <= ram_data_io;
@@ -1989,6 +2039,8 @@ begin
             if (cpu_addr[7:1]==ADDR_DA_PERIOD[7:1] && cpu_wr ) begin da_period <= cpu_dout; end
             //-------------- volume control ------------------------------------------------------------
             if (cpu_addr[7:1]==ADDR_VOLUME_CONTROL[7:1] && cpu_wr ) volume_control <= cpu_dout;
+            //------------- ROM overlay control ---------------------------------------------------------
+            if (cpu_addr[7:1]==ADDR_ROM_OVERLAY_CONTROL[7:1] && cpu_wr) rom_overlay_enabled <= !cpu_dout[0];
             //------------- keyboard event queue clear ----------------
             if (cpu_addr[7:1]==ADDR_KEY_EVENT_QUEUE_LO[7:1] && cpu_wr) begin kbd_queue_clear_req <= 1'b1; end
             //------------- PS/2 keyboard LED status (write-only) ----------------

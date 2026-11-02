@@ -9,6 +9,7 @@
 SRC_DIR = ../sources_1
 IP_GEN_DIR = ../../nextp8.gen/sources_1/ip
 TB_DIR = .
+ROM_DIR = $(SRC_DIR)/rom
 
 # Verilog source files
 VERILOG_SOURCES = \
@@ -57,7 +58,7 @@ TOP = exec_tb
 SNAPSHOT = exec_tb_snap
 TIMEOUT ?= 60
 MEM_FILE ?= hello_test_rom.mem
-POST_TARGET ?= 10
+POST_TARGET ?= 12
 
 # xsim commands
 XVLOG = xvlog
@@ -85,7 +86,7 @@ compile_vhdl:
 	@echo ""
 
 # Compile Verilog sources
-compile_verilog: compile_vhdl
+compile_verilog: compile_vhdl bootstrap_rom.mem
 	@echo "=== Compiling Verilog/SystemVerilog sources ==="
 	$(XVLOG) $(IP_SOURCES) $(VERILOG_SOURCES)
 	$(XVLOG) --sv $(SYSTEMVERILOG_SOURCES)
@@ -145,7 +146,12 @@ clean:
 	rm -f *.wdb
 	rm -f xsim.ini
 	@$(MAKE) -f Makefile.rom clean
+	@rm -f hello_test_rom.mem
 	@echo "Clean complete"
+
+bootstrap_rom.mem: $(ROM_DIR)/bootstrap_rom.mem
+	@echo "Copying bootstrap_rom.mem..."
+	@cp -u $< $@
 
 # Help target
 help:
@@ -162,14 +168,14 @@ help:
 	@echo "Options:"
 	@echo "  TIMEOUT=<sec>	  - Simulation timeout in seconds (default: 60)"
 	@echo "  MEM_FILE=<file>	 - Memory file to load into SRAM (default: hello_test_rom.mem)"
-	@echo "  POST_TARGET=<val>\t - POST code target value (default: 10)"
+	@echo "  POST_TARGET=<val>\t - POST code target value (default: 12)"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make\t\t\t\t  # Run with defaults"
 	@echo "  make sim TIMEOUT=120\t\t  # Run with 120 second timeout"
 	@echo "  make sim MEM_FILE=dhrystone-rom.mem  # Run with Dhrystone ROM"
-	@echo "  make sim POST_TARGET=5\t\t  # Run with different POST target"
+	@echo "  make sim POST_TARGET=7\t\t  # Run with different POST target"
 	@echo ""
 	@echo "This testbench instantiates the full nextp8_top module"
 	@echo "with simulated external interfaces (SRAM, UART etc.)"
-	@echo "Exits successfully when POST code reaches 10 and the expected UART is output."
+	@echo "Exits successfully when POST code reaches POST_TARGET."
