@@ -163,7 +163,9 @@ signal palette1_video_d : Std_logic_vector(79 downto 0);
 -- ASYNC_REG attribute for CDC synchronizers
 attribute ASYNC_REG : string;
 attribute ASYNC_REG of palette0_video : signal is "TRUE";
+attribute ASYNC_REG of palette0_video_d : signal is "TRUE";
 attribute ASYNC_REG of palette1_video : signal is "TRUE";
+attribute ASYNC_REG of palette1_video_d : signal is "TRUE";
 
 -- CDC for vfrontreq crossing mclk -> clk_video (simple level synchronizer)
 signal vfrontreq_q : Std_logic := '0';
@@ -214,7 +216,9 @@ signal sec_palette1_video : Std_logic_vector(79 downto 0);
 signal sec_palette0_video_d : Std_logic_vector(79 downto 0);
 signal sec_palette1_video_d : Std_logic_vector(79 downto 0);
 attribute ASYNC_REG of sec_palette0_video : signal is "TRUE";
+attribute ASYNC_REG of sec_palette0_video_d : signal is "TRUE";
 attribute ASYNC_REG of sec_palette1_video : signal is "TRUE";
+attribute ASYNC_REG of sec_palette1_video_d : signal is "TRUE";
 
 -- High-color bitfield storage (mclk domain), 16 bytes = 128 bits
 type BitfieldArray is array(0 to 15) of Std_logic_vector(7 downto 0);
@@ -232,12 +236,15 @@ signal hc_bf0_video_d : Std_logic_vector(127 downto 0);
 signal hc_bf1_video_d : Std_logic_vector(127 downto 0);
 attribute ASYNC_REG of hc_bf0_video : signal is "TRUE";
 attribute ASYNC_REG of hc_bf1_video : signal is "TRUE";
+attribute ASYNC_REG of hc_bf0_video_d : signal is "TRUE";
+attribute ASYNC_REG of hc_bf1_video_d : signal is "TRUE";
 
 -- CDC for high_color_mode crossing mclk -> clk_video (quasi-static)
 signal hc_mode_video : Std_logic_vector(7 downto 0) := (others => '0');
 signal hc_mode_video_d : Std_logic_vector(7 downto 0) := (others => '0');
 signal hc_mode_active : Std_logic_vector(7 downto 0) := (others => '0');
 attribute ASYNC_REG of hc_mode_video : signal is "TRUE";
+attribute ASYNC_REG of hc_mode_video_d : signal is "TRUE";
 
 -- Mode 0x20 hidden pixel line buffer (16 words = 64 pixels)
 type HiddenPixelBuf is array(0 to 15) of Std_logic_vector(15 downto 0);

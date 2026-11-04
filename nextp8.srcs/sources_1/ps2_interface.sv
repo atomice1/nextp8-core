@@ -53,8 +53,8 @@ module ps2_interface #(
     localparam RTS_HOLD_CYCLES = 64; // Ensure DATA stays low while CLK is held low
 
     // Synchronizers (2-FF chains, identical latency for clock and data)
-    logic [1:0] ps2c_sync;
-    logic [1:0] ps2d_sync;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] ps2c_sync;
+    (* ASYNC_REG = "TRUE" *) logic [1:0] ps2d_sync;
 
     // Debounce filters
     logic [FILTER_BITS-1:0] clk_filter;

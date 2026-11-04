@@ -718,7 +718,7 @@ wire ps2_alt_data_out;
 // PS/2 keyboard LED status (mclk domain - written by CPU)
 reg [2:0] ps2_led_status_mclk = 3'd0;
 // CDC synchronizers (mclk -> clk_sys)
-reg [2:0] ps2_led_status_mclk_d, ps2_led_status_mclk_q;
+(* ASYNC_REG = "TRUE" *) reg [2:0] ps2_led_status_mclk_d, ps2_led_status_mclk_q;
 // LED status in clk_sys domain (for keyboard module) - CDC output
 wire [2:0] ps2_led_status_sys;
 assign ps2_led_status_sys = ps2_led_status_mclk_q;
