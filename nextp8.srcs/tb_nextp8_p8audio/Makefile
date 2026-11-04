@@ -8,7 +8,7 @@
 CART ?= tb_p8audio_sfx.p8
 
 # Timeout for simulation (seconds)
-TIMEOUT ?= 60
+TIMEOUT ?= 30
 
 # Source files
 SOURCES_DIR = ../sources_1

@@ -226,41 +226,69 @@ reg [1:0] reset_type_sys = RESET_TYPE_POWER_ON;
 reg power_on_flag = 1'b1;
 
 // Reset control signal (mclk domain)
-reg reset_request_toggle_mclk = 1'b0;
+reg reset_request_toggle_mclk;
+
+// Reset synchronizer for mclk domain (async reset from clk_sys)
+(* ASYNC_REG = "TRUE" *) reg reset_mclk_d = 1'b1, reset_mclk_q = 1'b1;
 
 // CPU shutdown flag (mclk domain) - set when 0xff written to RESET_REQ
-reg cpu_shutdown = 1'b0;
+reg cpu_shutdown;
 
 // Reset type signals (mclk domain)
-(* ASYNC_REG = "TRUE" *) reg [1:0] reset_type_mclk_d = RESET_TYPE_POWER_ON;
-(* ASYNC_REG = "TRUE" *) reg [1:0] reset_type_mclk_q = RESET_TYPE_POWER_ON;
+(* ASYNC_REG = "TRUE" *) reg [1:0] reset_type_mclk_d;
+(* ASYNC_REG = "TRUE" *) reg [1:0] reset_type_mclk_q;
 
 // Toggle CDC synchronizers - clk_sys domain
-(* ASYNC_REG = "TRUE" *) reg reset_request_toggle_d = 1'b0;
-(* ASYNC_REG = "TRUE" *) reg reset_request_toggle_q = 1'b0;
-reg reset_request_toggle_prev = 1'b0;
+(* ASYNC_REG = "TRUE" *) reg reset_request_toggle_d;
+(* ASYNC_REG = "TRUE" *) reg reset_request_toggle_q;
+reg reset_request_toggle_prev;
 wire reset_request_edge = (reset_request_toggle_q != reset_request_toggle_prev);
 
+reg reset_reg = 1'b1;
+
+// PLL locked CDC synchronizer - clk_sys domain
+// Sample pll_locked (from PLL IP, async) on clk_sys edge
+reg pll_locked_d = 1'b0, pll_locked_q = 1'b0;
 always @(posedge clk_sys) begin
-    reset_request_toggle_d <= reset_request_toggle_mclk;
-    reset_request_toggle_q <= reset_request_toggle_d;
-    reset_request_toggle_prev <= reset_request_toggle_q;
+    pll_locked_d <= pll_locked;
+    pll_locked_q <= pll_locked_d;
+end
+
+always @(posedge clk_sys) begin
+    if (reset_reg) begin
+        reset_request_toggle_d <= 1'b0;
+        reset_request_toggle_q <= 1'b0;
+        reset_request_toggle_prev <= 1'b0;
+    end else begin
+        reset_request_toggle_d <= reset_request_toggle_mclk;
+        reset_request_toggle_q <= reset_request_toggle_d;
+        reset_request_toggle_prev <= reset_request_toggle_q;
+    end
 end
 
 always @(posedge mclk) begin
-    reset_type_mclk_d <= reset_type_sys;
-    reset_type_mclk_q <= reset_type_mclk_d;
+    if (reset_mclk_q) begin
+        reset_type_mclk_d <= RESET_TYPE_POWER_ON;
+        reset_type_mclk_q <= RESET_TYPE_POWER_ON;
+    end else begin
+        reset_type_mclk_d <= reset_type_sys;
+        reset_type_mclk_q <= reset_type_mclk_d;
+    end
 end
 
 // -------------------------------------- reset ------------------------------------
 // Button debounce logic: require button to be stable for ~12ms at 11MHz (2^17 cycles)
 parameter DEBOUNCE_CNT = 17'd131071;  // ~11.9ms at 11MHz
-reg [16:0] debounce_cnt = 17'd0;
-reg btn_reset_n_sync = 1'b1;
-reg btn_reset_n_stable = 1'b1;
+reg [16:0] debounce_cnt;
+reg btn_reset_n_sync;
+reg btn_reset_n_stable;
 
 always @(posedge clk_sys) begin
-    if (btn_reset_n_sync != btn_reset_n_i) begin
+    if (reset_reg) begin
+        debounce_cnt <= 17'd0;
+        btn_reset_n_sync <= 1'b1;
+        btn_reset_n_stable <= 1'b1;
+    end else if (btn_reset_n_sync != btn_reset_n_i) begin
         // Button state changed, reset counter
         debounce_cnt <= 17'd0;
         btn_reset_n_sync <= btn_reset_n_i;
@@ -276,16 +304,14 @@ end
 // Reset generation logic
 parameter RESET_CNT = 15'h0003;
 reg [14:0] reset_cnt = RESET_CNT;
-reg reset_reg = 1'b1;
 
 always @(posedge clk_sys) begin
-    if (!pll_locked || !btn_reset_n_stable || reset_request_edge) begin
+    if (!pll_locked_q || !btn_reset_n_stable || reset_request_edge) begin
         reset_cnt <= RESET_CNT;
         reset_reg <= 1'b1;
 
         if (power_on_flag) begin
             reset_type_sys <= RESET_TYPE_POWER_ON;
-            power_on_flag <= 1'b0;
         end else if (!btn_reset_n_stable) begin
             reset_type_sys <= RESET_TYPE_BUTTON;
         end else if (reset_request_edge) begin
@@ -296,6 +322,7 @@ always @(posedge clk_sys) begin
         reset_reg <= 1'b1;
     end else begin
         reset_reg <= 1'b0;
+        power_on_flag <= 1'b0;
     end
 end
 
@@ -303,8 +330,8 @@ wire reset = reset_reg;
 
 // Post code priority: system status overrides CPU value when active
 wire [5:0] post_code;
-assign post_code = !pll_locked ? 6'd1 :       // PLL not locked
-                   reset ? 6'd2 :             // in reset
+assign post_code = (!pll_locked || !pll_locked_q) ? 6'd1 : // PLL not locked
+                   reset ? 6'd2 :                          // in reset
                    post_code_cpu;
 
 // Export postcode to top-level wrapper
@@ -335,7 +362,7 @@ wire cpu_idle = (cpu_busstate == 2'b01);
 reg [2:0] estate =3'b000;
 
 // ROM overlay control (declared early since used in wire expressions below)
-reg rom_overlay_enabled = 1'b1;
+reg rom_overlay_enabled;
 
 // address decoding
 wire cpu_act = cpu_rd || cpu_wr;
@@ -435,7 +462,7 @@ localparam P8_PCM_WID = 12;
 wire signed [P8_PCM_WID-1:0] p8audio_pcm_out;
 
 // Reset synchronizer for clk65 domain (for DAC and HDMI mixing)
-(* ASYNC_REG = "TRUE" *) reg reset65_d, reset65_q;  // clk65 domain
+(* ASYNC_REG = "TRUE" *) reg reset65_d = 1'b1, reset65_q = 1'b1;  // clk65 domain
 
 // Delta-Sigma DAC modules - uses clk65 (64.71 MHz) for ~1460x oversampling
 dac #(11) audioDL
@@ -456,18 +483,17 @@ dac #(11) audioDR
 
 //------------- Digital Audio --------------
 
-reg da_read=1'b0;
 // Digital audio runs in clk65 domain (audio output clock)
 reg [15:0] da_data;  // clk65 domain (read from da_memory port A)
-reg [12:0] da_address=13'd0;  // clk65 domain
-reg [11:0] da_cnt=12'd0;  // clk65 domain
-reg da_playing=1'b0;  // clk65 domain
-reg [1:0] da_state=0;  // clk65 domain
+reg [12:0] da_address;  // clk65 domain
+reg [11:0] da_cnt;  // clk65 domain
+reg da_playing;  // clk65 domain
+reg [1:0] da_state;  // clk65 domain
 
 // CDC synchronizers for control signals (mclk -> clk65)
 reg [15:0] da_period=16'd2948;  // mclk domain (written by CPU)
-reg da_start=0;  // mclk domain (written by CPU)
-reg da_mono=0;  // mclk domain (written by CPU)
+reg da_start;  // mclk domain (written by CPU)
+reg da_mono;  // mclk domain (written by CPU)
 (* ASYNC_REG = "TRUE" *) reg [15:0] da_period_65_d, da_period_65_q;  // clk65 domain
 (* ASYNC_REG = "TRUE" *) reg da_start_65_d, da_start_65_q;  // clk65 domain
 (* ASYNC_REG = "TRUE" *) reg da_mono_65_d, da_mono_65_q;  // clk65 domain
@@ -476,7 +502,7 @@ reg da_mono=0;  // mclk domain (written by CPU)
 (* ASYNC_REG = "TRUE" *) reg [12:0] da_address_mclk_d, da_address_mclk_q;  // mclk domain
 
 // Volume control register (mclk -> clk65 CDC)
-reg [7:0] volume_control=8'h80;  // mclk domain (written by CPU), default 0x80
+reg [7:0] volume_control;  // mclk domain (written by CPU), default 0x80
 (* ASYNC_REG = "TRUE" *) reg [7:0] volume_control_65_d, volume_control_65_q;  // clk65 domain
 
 // Dual-port BRAM: Port A = clk65 (audio playback), Port B = mclk (CPU access)
@@ -537,6 +563,10 @@ begin
         da_mono_65_q <= 1'b0;
         volume_control_65_d <= 8'h80;
         volume_control_65_q <= 8'h80;
+        da_address <= 13'd0;
+        da_cnt <= 12'd0;
+        da_state <= 2'd0;
+        da_playing <= 1'b0;
     end else begin
         da_period_65_d <= da_period;
         da_period_65_q <= da_period_65_d;
@@ -629,7 +659,7 @@ p8audio #(.PCM_WID(P8_PCM_WID)) p8audio_inst (
 
 //------------- RTC -----------------
 
-reg i2c_ena=1'b0, i2c_rw=1'b1;
+reg i2c_ena, i2c_rw;
 wire i2c_busy, i2c_err;
 wire [7:0] i2c_din;
 // CDC synchronizers for i2c_din
@@ -851,12 +881,12 @@ reg [7:0] js1_latched;
 // ----------- Joystick ---------------
 // Generate ~84 Hz clock for joystick polling from clk_sys(11 MHz)
 // Reset synchronizer for joy_clock domain (declare before use)
-(* ASYNC_REG = "TRUE" *) reg reset_joy_d, reset_joy_q;
+(* ASYNC_REG = "TRUE" *) reg reset_joy_d = 1'b1, reset_joy_q = 1'b1;
 
 reg [15:0] joy_clk_div;
-reg joy_clk_toggle = 1'b0;
+reg joy_clk_toggle;
 
-always @(posedge clk_sys or posedge reset)
+always @(posedge clk_sys)
 begin
     if (reset) begin
         joy_clk_div <= 16'd0;
@@ -880,17 +910,18 @@ reg [7:0] js0 = 7'd0;
 // CDC synchronizers for js0
 (* ASYNC_REG = "TRUE" *) reg [7:0] js0_d, js0_q;
 reg [7:0] js0_q_prev;
-reg joys=0;
+reg joys;
 assign joyp7_o=1'b1;
 assign joysel_o=joys;
 
-always @(posedge joy_clock or posedge reset_joy_q)
+always @(posedge joy_clock)
 begin
     if (reset_joy_q) begin
         js0 = 7'd0;
         js1 = 7'd0;
+        joys <= 1'b0;
     end else begin
-        joys=~joys;
+        joys <= ~joys;
         if (joys) begin
             js1[0]=~joyp1_i;  // up
             js1[1]=~joyp2_i;  // down
@@ -927,7 +958,7 @@ wire [15:0] vdin1_overlay;
 wire [1:0] vw1_main;
 wire [1:0] vw1_overlay;
 
-reg vfrontreq=1'b0;
+reg vfrontreq;
 
 // Combinatorial write enables for VRAM - asserted only when writing in state 000
 assign vw1_main = (estate == 3'b000 && cpu_wr && (back_mem || front_mem)) ? ~cpu_ds : 2'b00;
@@ -995,8 +1026,6 @@ reg vsync_ack;
 // CDC synchronizer for video_vs (clk_video -> mclk)
 (* ASYNC_REG = "TRUE" *) reg video_vs_mclk_d, video_vs_mclk_q;
 
-// Reset synchronizer for mclk domain (async reset from clk_sys)
-(* ASYNC_REG = "TRUE" *) reg reset_mclk_d, reset_mclk_q;
 always @(posedge mclk or posedge reset) begin
     if (reset) begin
         reset_mclk_d <= 1'b1;
@@ -1146,11 +1175,11 @@ assign cpu_ipl = { 1'b1, !vsync_irq, 1'b1 };
 // Required toggle rate: 352,800 / 11,000,000 = 0.0322043076923077
 // Phase increment: 0.0322043076923077 × 2^32 = 138,316,448
 
-reg [31:0] clk_pcm_8x_phase = 32'd0;
-reg clk_pcm_8x_pulse = 1'b0;
-reg clk_pcm_8x_div = 1'b0;
+reg [31:0] clk_pcm_8x_phase;
+reg clk_pcm_8x_pulse;
+reg clk_pcm_8x_div;
 
-always @(posedge clk_sys or posedge reset)
+always @(posedge clk_sys)
 begin
     if (reset) begin
         clk_pcm_8x_phase <= 32'd0;
@@ -1172,14 +1201,17 @@ end
 wire clk_pcm_8x;
 BUFG BUFG_clk_pcm_8x (.I(clk_pcm_8x_div), .O(clk_pcm_8x));
 
+// Reset synchronizer for clk_pcm_8x domain (async reset from clk_sys)
+(* ASYNC_REG = "TRUE" *) reg reset_pcm_8x_d = 1'b1, reset_pcm_8x_q = 1'b1;
+
 // Derive clk_pcm from clk_pcm_8x at 1:8 ratio (22.05 kHz from 176.4 kHz)
 // For toggled clock: need to toggle every 4 cycles to get 1:8 frequency division
-reg [1:0] clk_pcm_div_counter = 2'd0;
-reg clk_pcm_div = 1'b0;
+reg [1:0] clk_pcm_div_counter;
+reg clk_pcm_div;
 
-always @(posedge clk_pcm_8x or posedge reset)
+always @(posedge clk_pcm_8x )
 begin
-    if (reset) begin
+    if (reset_pcm_8x_q) begin
         clk_pcm_div_counter <= 2'd0;
         clk_pcm_div <= 1'b0;
     end else begin
@@ -1202,7 +1234,7 @@ BUFG BUFG_clk_pcm (.I(clk_pcm_div), .O(clk_pcm));
 // -------------------------------------------------------------------------
 
 // Reset synchronizer for clk_pcm domain (async reset from clk_sys)
-(* ASYNC_REG = "TRUE" *) reg reset_pcm_d, reset_pcm_q;
+(* ASYNC_REG = "TRUE" *) reg reset_pcm_d = 1'b1, reset_pcm_q = 1'b1;
 always @(posedge clk_pcm or posedge reset) begin
     if (reset) begin
         reset_pcm_d <= 1'b1;
@@ -1214,7 +1246,6 @@ always @(posedge clk_pcm or posedge reset) begin
 end
 
 // Reset synchronizer for clk_pcm_8x domain (async reset from clk_sys)
-(* ASYNC_REG = "TRUE" *) reg reset_pcm_8x_d, reset_pcm_8x_q;
 always @(posedge clk_pcm_8x or posedge reset) begin
     if (reset) begin
         reset_pcm_8x_d <= 1'b1;
@@ -1249,7 +1280,7 @@ always @(posedge joy_clock or posedge reset) begin
 end
 
 // Reset synchronizer for clk_video domain (async reset from clk11)
-(* ASYNC_REG = "TRUE" *) reg reset_video_d, reset_video_q;
+(* ASYNC_REG = "TRUE" *) reg reset_video_d = 1'b1, reset_video_q = 1'b1;
 always @(posedge clk_video or posedge reset) begin
     if (reset) begin
         reset_video_d <= 1'b1;
@@ -1280,10 +1311,10 @@ end
 // -------------------------------------------------------------------------
 
 reg [20:0] raddr;
-reg ramce=1'b1;
+reg ramce;
 reg [15:0] rdout;
-reg ramwe=1'b1;
-reg ramoe=1'b1;
+reg ramwe;
+reg ramoe;
 reg [1:0] rds;
 
 wire [ 1:0] sys_ds   =  ~cpu_ds;
@@ -1292,13 +1323,21 @@ wire        sys_wr   =  (cpu_wr && cpu_ram);
 wire        sys_oe   =  (cpu_rd && cpu_ram);
 
 // SRAM WE# control using dual-edge toggle mechanism
-reg sram_we_active = 1'b0;
-reg sram_we_toggle_a = 1'b0;
-reg sram_we_toggle_b = 1'b0;
+reg sram_we_active;
+reg sram_we_toggle_a;
+reg sram_we_toggle_b;
+
+// PLL locked CDC synchronizer for mclk domain
+// Sample asynchronous pll_locked on mclk edge
+reg pll_locked_mclk_d = 1'b0, pll_locked_mclk_q = 1'b0;
+always @(posedge mclk) begin
+    pll_locked_mclk_d <= pll_locked;
+    pll_locked_mclk_q <= pll_locked_mclk_d;
+end
 
 // Negedge: Capture write request and toggle A
 always @(negedge mclk) begin
-    if (!pll_locked) begin
+    if (!pll_locked_mclk_q || reset_mclk_q) begin
         sram_we_active <= 1'b0;
         sram_we_toggle_a <= 1'b0;
     end else begin
@@ -1311,7 +1350,7 @@ end
 
 // Posedge: If write was active, toggle B
 always @(posedge mclk) begin
-    if (!pll_locked) begin
+    if (!pll_locked_mclk_q || reset_mclk_q) begin
         sram_we_toggle_b <= 1'b0;
     end else begin
         if (sram_we_active) begin
@@ -1335,7 +1374,7 @@ assign ram_data_io = (sram_access && sys_wr) ? cpu_dout :
 // For BRAM writes (da_mem/vid_mem/pal_mem && cpu_wr): stays in state 000, cpu_enable HIGH (1-cycle access, optimized)
 // For MMIO/BRAM/ROM reads (!cpu_ram): goes through 000->001->010 (3-cycle access)
 // Disabled permanently if cpu_shutdown flag is set (until next reset)
-wire cpu_enable = !cpu_shutdown && pll_locked && ((estate == 3'b000 && (cpu_idle || cpu_ram || ((da_mem || vid_mem || pal_mem) && cpu_wr))) || estate == 3'b010);
+wire cpu_enable = !cpu_shutdown && pll_locked_mclk_q && ((estate == 3'b000 && (cpu_idle || cpu_ram || ((da_mem || vid_mem || pal_mem) && cpu_wr))) || estate == 3'b010);
 
 // Latch SRAM data on falling edge of clock
 // This gives the SRAM time to respond to address changes while ensuring
@@ -1364,7 +1403,7 @@ assign p8audio_dma_rdata = rdata;
 // P8 Audio DMA request capture - latch any request pulse until serviced
 // Both p8audio and FSM run on mclk (same clock domain)
 always @(posedge mclk) begin
-    if (!pll_locked || reset_mclk_q) begin
+    if (reset_mclk_q) begin
         p8audio_dma_req_latched <= 1'b0;
         p8audio_dma_addr_latched <= 31'd0;
     end else begin
@@ -1383,7 +1422,7 @@ end
 
 always @(posedge mclk)
 begin
-    if (pll_locked && !cpu_shutdown)
+    if (pll_locked_mclk_q && !cpu_shutdown)
     begin
         case (estate)
         3'b000: begin
@@ -1510,7 +1549,7 @@ UART esp_uart (
         .Tx  (esp_tx_o),
         .Rx  (esp_rx_i),
         .clk (clk_sys),
-        .reset (esp_reset_q),
+        .reset (reset),
         .r (esp_r_q),
         .w (esp_w_q),
         .data_ready (esp_dr),
@@ -1543,7 +1582,7 @@ UART uart (
         .Tx  (pi_uart_tx_o),
         .Rx  (pi_uart_rx_i),
         .clk (clk_sys),
-        .reset (uart_reset_q),
+        .reset (reset),
         .r (uart_r_q),
         .w (uart_w_q),
         .data_ready (uart_dr),
@@ -1558,14 +1597,14 @@ UART uart (
 //------------- SD card -------------------------------------
 
 wire ql_sd_ready;
-reg ql_sd_cs0_n_o=1'b1;
-reg ql_sd_cs1_n_o=1'b1;
+reg ql_sd_cs0_n_o;
+reg ql_sd_cs1_n_o;
 // Declare CDC synchronized versions before use
 (* ASYNC_REG = "TRUE" *) reg ql_sd_cs0_n_o_d, ql_sd_cs0_n_o_q;
 (* ASYNC_REG = "TRUE" *) reg ql_sd_cs1_n_o_d, ql_sd_cs1_n_o_q;
 reg [7:0] qlsd_din;
-reg [7:0] qlsd_div = 8'd2;
-reg ql_sd_w=1'b0;
+reg [7:0] qlsd_div;
+reg ql_sd_w;
 wire [7:0] qlsd_data;
 // CDC synchronizers for qlsd_data and ql_sd_ready (clk_sys -> mclk)
 (* ASYNC_REG = "TRUE" *) reg [7:0] qlsd_data_d, qlsd_data_q;
@@ -1596,16 +1635,12 @@ spi qlsdspi(
 (* ASYNC_REG = "TRUE" *) reg esp_r_d, esp_r_q;
 (* ASYNC_REG = "TRUE" *) reg esp_w_d, esp_w_q;
 (* ASYNC_REG = "TRUE" *) reg [14:0] esp_div_d, esp_div_q;
-// Reset synchronizer for ESP UART (mclk -> clk_sys)
-(* ASYNC_REG = "TRUE" *) reg esp_reset_d, esp_reset_q;
 
 // Pi UART synchronizers (mclk -> clk_sys)
 (* ASYNC_REG = "TRUE" *) reg [7:0] uart_din_d, uart_din_q;
 (* ASYNC_REG = "TRUE" *) reg uart_r_d, uart_r_q;
 (* ASYNC_REG = "TRUE" *) reg uart_w_d, uart_w_q;
 (* ASYNC_REG = "TRUE" *) reg [14:0] uart_div_d, uart_div_q;
-// Reset synchronizer for UART (mclk -> clk_sys)
-(* ASYNC_REG = "TRUE" *) reg uart_reset_d, uart_reset_q;
 
 // I2C synchronizers (mclk -> clk_sys)
 (* ASYNC_REG = "TRUE" *) reg [7:0] i2c_dout_d, i2c_dout_q;
@@ -1636,8 +1671,6 @@ always @(posedge clk_sys) begin
         esp_w_q <= 1'b0;
         esp_div_d <= 15'd95;
         esp_div_q <= 15'd95;
-        esp_reset_d <= 1'b1;
-        esp_reset_q <= 1'b1;
 
         // Pi UART
         uart_din_d <= 8'd0;
@@ -1648,8 +1681,6 @@ always @(posedge clk_sys) begin
         uart_w_q <= 1'b0;
         uart_div_d <= 15'd95;
         uart_div_q <= 15'd95;
-        uart_reset_d <= 1'b1;
-        uart_reset_q <= 1'b1;
 
         // I2C
         i2c_dout_d <= 8'd0;
@@ -1688,8 +1719,6 @@ always @(posedge clk_sys) begin
         esp_w_q <= esp_w_d;
         esp_div_d <= esp_div;
         esp_div_q <= esp_div_d;
-        esp_reset_d <= reset;
-        esp_reset_q <= esp_reset_d;
 
         // Pi UART
         uart_din_d <= uart_din;
@@ -1700,8 +1729,6 @@ always @(posedge clk_sys) begin
         uart_w_q <= uart_w_d;
         uart_div_d <= uart_div;
         uart_div_q <= uart_div_d;
-        uart_reset_d <= reset;
-        uart_reset_q <= uart_reset_d;
 
         // I2C
         i2c_dout_d <= i2c_dout;
@@ -1974,6 +2001,28 @@ begin
         mouse_buttons_latched <= 8'd0;
         vsync_irq_enable <= 1'b0;
         cpu_shutdown <= 1'b0;  // Clear shutdown flag on reset
+        reset_request_toggle_mclk <= 1'b0;
+        rom_overlay_enabled <= 1'b1;
+        i2c_ena <= 1'b0;
+        i2c_rw <= 1'b1;
+        vfrontreq <= 1'b0;
+        ramce <= 1'b1;
+        ramwe <= 1'b1;
+        ramoe <= 1'b1;
+        rds <= 2'd0;
+        sram_we_active <= 1'b0;
+        ql_sd_w <= 1'b0;
+        ql_sd_cs0_n_o <= 1'b1;
+        ql_sd_cs1_n_o <= 1'b1;
+        qlsd_din <= 8'd0;
+        qlsd_div <= 8'd2;
+        da_start <= 1'b0;
+        da_mono <= 1'b0;
+        volume_control <= 8'h80;
+        kbd_matrix_latched <= 256'd0;
+        js0_latched <= 8'd0;
+        js1_latched <= 8'd0;
+        mouse_buttons_latched <= 8'd0;
     end else begin
         // Latching input: only latch newly pressed keys/buttons (rising edge detection)
         // Only set bits that are high in current state but were low in previous state
