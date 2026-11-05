@@ -5,7 +5,7 @@
 ##   PLL1 (pll):        50 MHz input
 ##                      ├─ clk_out1 (clk_sys):    11 MHz      (system bus)
 ##                      ├─ clk_out2 (clk325):     325 MHz     (PLL2 input)
-##                      └─ clk_out3 (mclk):       30.56 MHz   (CPU/memory)
+##                      └─ clk_out3 (mclk):       40.625 MHz  (CPU/memory)
 ##
 ##   PLL2 (pll_hdmi):   325 MHz input from PLL1, VCO = 650 MHz
 ##                      ├─ clk_out1 (clk65):      65.0 MHz    (VGA pixel clock, VCO/10)
@@ -105,9 +105,9 @@ set_false_path -from [get_pins {nextp8_inst/reset_cnt_reg[*]/C}]
 ## Reset synchronizers for different clock domains (async reset paths)
 set_false_path -from [get_pins nextp8_inst/reset_reg_reg*/C] -to [get_pins {nextp8_inst/reset65_d_reg/PRE nextp8_inst/reset65_q_reg/PRE}]
 
-## CDC paths from clk_sys (11 MHz) to mclk (30.56 MHz) with ASYNC_REG synchronizers
+## CDC paths from clk_sys (11 MHz) to mclk (40.625 MHz) with ASYNC_REG synchronizers
 ## These are properly synchronized with 2-stage synchronizers
-## Set max delay to 1 destination clock period (32.821ns for 30.56 MHz mclk)
+## Set max delay to 1 destination clock period (24.615ns for 40.625 MHz mclk)
 set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] \
               -to [get_pins {nextp8_inst/qlsd_data_d_reg[*]/D nextp8_inst/ql_sd_ready_d_reg/D \
                              nextp8_inst/ql_sd_cs0_n_o_d_reg/D nextp8_inst/ql_sd_cs1_n_o_d_reg/D \
@@ -115,9 +115,9 @@ set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]]
                              nextp8_inst/esp_dout_d_reg[*]/D \
                              nextp8_inst/uart_dout_d_reg[*]/D \
                              nextp8_inst/da_start_sys_d_reg/D}] \
-              -datapath_only 32.8
+              -datapath_only 24.6
 
-## CDC paths from mclk (30.56 MHz) to clk_sys (11 MHz) with ASYNC_REG synchronizers
+## CDC paths from mclk (40.625 MHz) to clk_sys (11 MHz) with ASYNC_REG synchronizers
 ## SD card, I2C, UART paths from mclk to clk_sys (all 2-stage synchronizers)
 ## Set max delay to 1 destination clock period (91.282ns for 11 MHz clk_sys)
 set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]] \
@@ -186,7 +186,7 @@ set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_ou
 set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 15.0 [get_ports keyb_col_i[*]]
 set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports keyb_col_i[*]]
 
-## External SRAM interface (on mclk/clk_out3 30.56 MHz)
+## External SRAM interface (on mclk/clk_out3 40.625 MHz)
 set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]] -max 10.0 [get_ports ram_addr_o[*]]
 set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]] -min 0.0 [get_ports ram_addr_o[*]]
 set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]] -max 10.0 [get_ports {ram_cs_n_o ram_lb_n_o ram_ub_n_o ram_oe_n_o}]
@@ -329,16 +329,16 @@ set_false_path -from [get_cells nextp8_inst/params_reg[0]] -to [get_cells {nextp
 
 
 ## Inter-PLL clock domain crossings
-## PLL1 (pll): 50MHz input → 11MHz (clk_out1), 325MHz (clk_out2), 30.56MHz (clk_out3)
+## PLL1 (pll): 50MHz input → 11MHz (clk_out1), 325MHz (clk_out2), 40.625MHz (clk_out3)
 ## PLL2 (pl2/pll_hdmi): 325MHz input → 65.0MHz (clk_out1), 325.0MHz (clk_out2)
 ## These PLLs have no phase relationship despite PLL2 using PLL1's output as input
 ## All crossings use proper CDC synchronizers in RTL
 
-## mclk (30.56 MHz) ↔ clk_video (32.5 MHz): different PLLs
+## mclk (40.625 MHz) ↔ clk_video (32.5 MHz): different PLLs
 set_false_path -from [get_clocks clk_out3_pll] -to [get_clocks clk_out3_pll_hdmi]
 set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out3_pll]
 
-## mclk (30.56 MHz) ↔ clk65 (65.0 MHz): different PLLs
+## mclk (40.625 MHz) ↔ clk65 (65.0 MHz): different PLLs
 set_false_path -from [get_clocks clk_out3_pll] -to [get_clocks clk_out1_pll_hdmi]
 set_false_path -from [get_clocks clk_out1_pll_hdmi] -to [get_clocks clk_out3_pll]
 
@@ -364,4 +364,3 @@ set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out1_pll
 
 ## VRAM address to BRAM (async path, address stable before read)
 set_false_path -from [get_cells nextp8_inst/p8video/vaddress_reg*] -to [get_cells nextp8_inst/vram/U0/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr/ramloop*ram.r/prim_noinit.ram/DEVICE_7SERIES.NO_BMM_INFO.TRUE_DP.SIMPLE_PRIM36.ram*]
-
