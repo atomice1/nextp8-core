@@ -2006,11 +2006,6 @@ begin
         i2c_ena <= 1'b0;
         i2c_rw <= 1'b1;
         vfrontreq <= 1'b0;
-        ramce <= 1'b1;
-        ramwe <= 1'b1;
-        ramoe <= 1'b1;
-        rds <= 2'd0;
-        sram_we_active <= 1'b0;
         ql_sd_w <= 1'b0;
         ql_sd_cs0_n_o <= 1'b1;
         ql_sd_cs1_n_o <= 1'b1;
