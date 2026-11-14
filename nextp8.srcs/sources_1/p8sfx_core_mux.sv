@@ -1123,6 +1123,9 @@ task load_done;
             eff_inc_8x[ctx_idx] <= 0;
             detune_inc_8x[ctx_idx] <= 0;
             eff_vol_8x[ctx_idx] <= 0;
+            cur_eff_8x[ctx_idx] <= 3'd0;
+            cur_vol_8x[ctx_idx] <= 3'd0;
+            cur_pitch_8x[ctx_idx] <= 6'd0;
 
             // Note instruments: Set counters to just before note tick so normal timing logic handles initial decode
             // Need to be 3 samples before tick to allow time for:
@@ -1424,6 +1427,7 @@ endtask
 task advance_note_timing;
     reg should_stop;
     reg new_arpeggio_group;
+    reg about_to_stop;
     reg should_release;
     reg [7:0] note_byte0;
     reg [7:0] note_byte1;
@@ -1435,7 +1439,7 @@ task advance_note_timing;
     begin
         // Start releasing N samples before the next note or arpeggio advance
         // Check if we're close to advancing
-        if (sample_ctr == NOTE_TICK_DIV - (1 << ATK_REL_BITS)) begin
+        if (sample_ctr == NOTE_TICK_DIV + 1 - (1 << ATK_REL_BITS)) begin
             if ((!arp_active && note_ctr >= speed_byte - 1) ||
                 (arp_active && (arp_accum + 1 >= arp_speed))) begin
                 // About to advance to next note - check if release is needed
@@ -1453,7 +1457,12 @@ task advance_note_timing;
                                  ((next_wave != cur_wave ||
                                      next_pitch != cur_pitch ||
                                      next_vol != cur_vol) ^ (next_custom == 1'b1 && next_eff == 3'd3));
-                if (should_release) begin
+                // Also release if we're about to stop this SFX
+                about_to_stop = !is_custom_context(ctx_idx) &&
+                                ((sfx_length_val != 16'd0 && notes_played_8x[ctx_idx] >= sfx_length_val) ||
+                                (loop_start != 6'd0 && loop_end == 6'd0 && note_idx >= loop_start) ||
+                                (loop_start == loop_end && note_idx == NOTE_MAX_INDEX + 1));
+                if (should_release || about_to_stop) begin
                     releasing_8x[ctx_idx] <= 1'b1;
                     release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
                 end else begin
@@ -1972,6 +1981,7 @@ endtask
 //==============================================================
 task process_pcm_chain;
     reg [SAMP_WID-1:0] sample;
+    reg [SAMP_WID-1:0] sample_before;
     begin
         // Generate waveform sample
         generate_waveform_sample(sample);
@@ -1987,6 +1997,7 @@ task process_pcm_chain;
         // Release ramp
         if (releasing) begin
             // S8F7 sample = S8F7 sample * U5F4 release_ctr → S8F7
+            sample_before = sample;
             sample = `fp_ramp_mul_su($signed(sample), release_ctr);
         end
 
