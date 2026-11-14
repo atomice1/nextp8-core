@@ -134,6 +134,8 @@ localparam signed [SAMP_WID:0] SAMP_MIN = -(1 << (SAMP_WID - 1));
 localparam signed [SAMP_WID-1:0] SAMP_BCR_CLIP = (1 << (SAMP_WID - 3)) - 1;
 
 localparam ATK_REL_BITS = 6;
+localparam ATK_REL_COEFF_WID = 12;
+localparam ATK_REL_COEFF_PRC = ATK_REL_COEFF_WID;
 
 //==============================================================
 // Fixed-Point Arithmetic Macros
@@ -284,11 +286,11 @@ localparam ATK_REL_BITS = 6;
                0, \
                y, z)
 
-// Attack/release envelope: SAMP * U5F4 → SAMP
+// Attack/release envelope: SAMP * ATK_REL_COEFF → SAMP
 `define fp_ramp_mul_su(y, z) \
     `FP_MUL_SU(SAMP_WID, SAMP_PRC, \
                SAMP_WID, SAMP_PRC, \
-               ATK_REL_BITS, ATK_REL_BITS, \
+               ATK_REL_COEFF_WID, ATK_REL_COEFF_PRC, \
                0, \
                y, z)
 
@@ -734,6 +736,74 @@ initial begin
     note_offset_lut[253] = 17'h0016a;   note_offset_lut[254] = 17'h00168;   note_offset_lut[255] = 17'h00167;
 end
 
+reg [ATK_REL_COEFF_WID-1:0] atk_rel_coeff[0:(1 << ATK_REL_BITS)-1];
+initial begin
+    atk_rel_coeff[ 0] = 12'h000;
+    atk_rel_coeff[ 1] = 12'h13b;
+    atk_rel_coeff[ 2] = 12'h25d;
+    atk_rel_coeff[ 3] = 12'h36a;
+    atk_rel_coeff[ 4] = 12'h462;
+    atk_rel_coeff[ 5] = 12'h547;
+    atk_rel_coeff[ 6] = 12'h61a;
+    atk_rel_coeff[ 7] = 12'h6de;
+    atk_rel_coeff[ 8] = 12'h792;
+    atk_rel_coeff[ 9] = 12'h839;
+    atk_rel_coeff[10] = 12'h8d3;
+    atk_rel_coeff[11] = 12'h961;
+    atk_rel_coeff[12] = 12'h9e5;
+    atk_rel_coeff[13] = 12'ha5e;
+    atk_rel_coeff[14] = 12'hace;
+    atk_rel_coeff[15] = 12'hb36;
+    atk_rel_coeff[16] = 12'hb96;
+    atk_rel_coeff[17] = 12'hbee;
+    atk_rel_coeff[18] = 12'hc40;
+    atk_rel_coeff[19] = 12'hc8b;
+    atk_rel_coeff[20] = 12'hcd1;
+    atk_rel_coeff[21] = 12'hd11;
+    atk_rel_coeff[22] = 12'hd4c;
+    atk_rel_coeff[23] = 12'hd83;
+    atk_rel_coeff[24] = 12'hdb6;
+    atk_rel_coeff[25] = 12'hde5;
+    atk_rel_coeff[26] = 12'he10;
+    atk_rel_coeff[27] = 12'he38;
+    atk_rel_coeff[28] = 12'he5d;
+    atk_rel_coeff[29] = 12'he7f;
+    atk_rel_coeff[30] = 12'he9e;
+    atk_rel_coeff[31] = 12'hebc;
+    atk_rel_coeff[32] = 12'hed6;
+    atk_rel_coeff[33] = 12'heef;
+    atk_rel_coeff[34] = 12'hf06;
+    atk_rel_coeff[35] = 12'hf1b;
+    atk_rel_coeff[36] = 12'hf2f;
+    atk_rel_coeff[37] = 12'hf41;
+    atk_rel_coeff[38] = 12'hf52;
+    atk_rel_coeff[39] = 12'hf61;
+    atk_rel_coeff[40] = 12'hf6f;
+    atk_rel_coeff[41] = 12'hf7d;
+    atk_rel_coeff[42] = 12'hf89;
+    atk_rel_coeff[43] = 12'hf94;
+    atk_rel_coeff[44] = 12'hf9e;
+    atk_rel_coeff[45] = 12'hfa8;
+    atk_rel_coeff[46] = 12'hfb1;
+    atk_rel_coeff[47] = 12'hfb9;
+    atk_rel_coeff[48] = 12'hfc0;
+    atk_rel_coeff[49] = 12'hfc7;
+    atk_rel_coeff[50] = 12'hfce;
+    atk_rel_coeff[51] = 12'hfd4;
+    atk_rel_coeff[52] = 12'hfd9;
+    atk_rel_coeff[53] = 12'hfde;
+    atk_rel_coeff[54] = 12'hfe3;
+    atk_rel_coeff[55] = 12'hfe7;
+    atk_rel_coeff[56] = 12'hfeb;
+    atk_rel_coeff[57] = 12'hfef;
+    atk_rel_coeff[58] = 12'hff2;
+    atk_rel_coeff[59] = 12'hff6;
+    atk_rel_coeff[60] = 12'hff9;
+    atk_rel_coeff[61] = 12'hffb;
+    atk_rel_coeff[62] = 12'hffe;
+    atk_rel_coeff[63] = 12'hfff;
+end
+
 //==============================================================
 // DMA Loader (clk_sys domain) - Shared arbiter for 8 contexts
 //==============================================================
@@ -1100,7 +1170,7 @@ task load_done;
         releasing_8x[ctx_idx] <= 1'b0;
         note_offset_8x[ctx_idx] <= 0;
         attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
-        release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
+        release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd1}};
         arp_active_8x[ctx_idx] <= 1'b0;
         arp_accum_8x[ctx_idx] <= 3'd0;
         next_group_pos_8x[ctx_idx] <= 2'd0;
@@ -1464,7 +1534,7 @@ task advance_note_timing;
                                 (loop_start == loop_end && note_idx == NOTE_MAX_INDEX + 1));
                 if (should_release || about_to_stop) begin
                     releasing_8x[ctx_idx] <= 1'b1;
-                    release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
+                    release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b0}};
                 end else begin
                     releasing_8x[ctx_idx] <= 1'b0;
                 end
@@ -1576,8 +1646,8 @@ task sample_tick;
         end
 
         // Release counter decrement
-        if (release_ctr != {ATK_REL_BITS{1'd0}}) begin
-            release_ctr_8x[ctx_idx] <= release_ctr - 1;
+        if (release_ctr != {ATK_REL_BITS{1'd1}}) begin
+            release_ctr_8x[ctx_idx] <= release_ctr + 1;
         end
 
         // Update noise state (LFSR and brown noise)
@@ -1980,25 +2050,20 @@ endtask
 // PCM processing chain
 //==============================================================
 task process_pcm_chain;
-    reg [SAMP_WID-1:0] sample;
-    reg [SAMP_WID-1:0] sample_before;
+    reg signed [SAMP_WID-1:0] sample;
+    reg signed [SAMP_WID-1:0] sample_before;
+    reg [ATK_REL_COEFF_WID-1:0] coeff;
     begin
         // Generate waveform sample
         generate_waveform_sample(sample);
         // Volume scaling: sample * eff_vol / VOL_DIVISOR
         sample = (($signed({{VOL_WID{sample[SAMP_WID-1]}}, sample}) * $signed({{SAMP_WID{1'b0}}, eff_vol}))) / VOL_DIVISOR;
 
-        // Attack ramp
-        if (attack_ctr != {ATK_REL_BITS{1'b1}}) begin
-            // S8F7 sample = S8F7 sample * U5F4 (16 - attack_ctr) → S8F7
-            sample = `fp_ramp_mul_su($signed(sample), attack_ctr);
-        end
-
-        // Release ramp
-        if (releasing) begin
-            // S8F7 sample = S8F7 sample * U5F4 release_ctr → S8F7
+        if (attack_ctr != {ATK_REL_BITS{1'b1}} || releasing) begin
+            coeff = atk_rel_coeff[releasing ? release_ctr : attack_ctr];
+            if (releasing) coeff = ~coeff;
             sample_before = sample;
-            sample = `fp_ramp_mul_su($signed(sample), release_ctr);
+            sample = `fp_ramp_mul_su($signed(sample), coeff);
         end
 
         // Save pre-reverb sample (for delay line write in main always block)
@@ -2097,7 +2162,7 @@ always @(posedge clk_pcm_8x) begin
             prev_vol_8x[i] <= 3'd0;
             note_offset_8x[i] <= 0;
             attack_ctr_8x[i] <= {ATK_REL_BITS{1'b1}};
-            release_ctr_8x[i] <= {ATK_REL_BITS{1'd0}};
+            release_ctr_8x[i] <= {ATK_REL_BITS{1'd1}};
             releasing_8x[i] <= 1'b0;
             arp_active_8x[i] <= 1'b0;
             arp_accum_8x[i] <= 3'd0;
