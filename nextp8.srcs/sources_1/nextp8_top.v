@@ -424,8 +424,8 @@ wire [15:0] cpu_din =
 
 TG68KdotC_Kernel #(2,2,2,2,2,2,2,1)
 tg68k (
-    .clk            ( mclk              ),
-    .nReset         ( ~reset         ),
+    .clk            ( mclk           ),
+    .nReset         ( ~reset_mclk_q  ),
     .clkena_in      ( cpu_enable     ),
     .data_in        ( cpu_din        ),
     .IPL            ( cpu_ipl        ),
