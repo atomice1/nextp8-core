@@ -2018,6 +2018,7 @@ begin
         js0_latched <= 8'd0;
         js1_latched <= 8'd0;
         mouse_buttons_latched <= 8'd0;
+        post_code_cpu <= 6'd3;
     end else begin
         // Latching input: only latch newly pressed keys/buttons (rising edge detection)
         // Only set bits that are high in current state but were low in previous state
