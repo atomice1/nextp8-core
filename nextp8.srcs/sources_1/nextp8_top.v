@@ -294,7 +294,7 @@ always @(posedge clk_sys) begin
 end
 
 // Reset generation logic
-parameter RESET_CNT = 15'h0003;
+parameter RESET_CNT = 15'h7FFE;
 reg [14:0] reset_cnt = RESET_CNT;
 
 always @(posedge clk_sys) begin
@@ -330,7 +330,7 @@ assign post_code = (!pll_locked || !pll_locked_q) ? 6'd1 : // PLL not locked
                    post_code_cpu;
 
 // Export postcode to top-level wrapper
-assign postcode_o = {pll_locked, pll_locked_q, reset, 1'b1, 1'b1, 1'b1};
+assign postcode_o = {1'b1, 1'b1, 1'b1, 1'b1, 1'b0, reset};
 
 wire [31:0] build_timestamp;
 wire cfgclk;
