@@ -288,7 +288,7 @@ reg uart_rx_r_reg = 0;
 wire uart_tx = accel_io[15];
 
 // Instantiate UART module for reception
-UART uart_rx_inst (
+TB_UART uart_rx_inst (
     .clk(clk_12_5mhz),       // Use divided clock (12.5MHz from 50MHz)
     .reset(1'b0),
     .speed(15'd109),         // 115200 baud at 12.5MHz (12500000/109 ≈ 114679)

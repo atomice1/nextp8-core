@@ -294,7 +294,8 @@ always @(posedge clk_sys) begin
 end
 
 // Reset generation logic
-parameter RESET_CNT = 15'h7FFE;
+//parameter RESET_CNT = 15'h7FFE;
+parameter RESET_CNT = 15'h7f;
 reg [14:0] reset_cnt = RESET_CNT;
 
 always @(posedge clk_sys) begin
@@ -304,6 +305,7 @@ always @(posedge clk_sys) begin
 
         if (power_on_flag) begin
             reset_type_sys <= RESET_TYPE_POWER_ON;
+            power_on_flag <= 1'b0;
         end else if (!btn_reset_n_stable) begin
             reset_type_sys <= RESET_TYPE_BUTTON;
         end else if (reset_request_edge) begin
@@ -317,7 +319,6 @@ always @(posedge clk_sys) begin
         reset_reg <= 1'b1;
     end else begin
         reset_reg <= 1'b0;
-        power_on_flag <= 1'b0;
     end
 end
 
