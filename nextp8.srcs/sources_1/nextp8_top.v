@@ -248,7 +248,7 @@ reg reset_reg = 1'b1;
 
 // PLL locked CDC synchronizer - clk_sys domain
 // Sample pll_locked (from PLL IP, async) on clk_sys edge
-reg pll_locked_d = 1'b0, pll_locked_q = 1'b0;
+(* ASYNC_REG = "TRUE" *) reg pll_locked_d = 1'b0, pll_locked_q = 1'b0;
 always @(posedge clk_sys) begin
     pll_locked_d <= pll_locked;
     pll_locked_q <= pll_locked_d;
@@ -266,38 +266,30 @@ always @(posedge clk_sys) begin
     end
 end
 
-always @(posedge mclk) begin
-    if (reset_mclk_q) begin
-        reset_type_mclk_d <= RESET_TYPE_POWER_ON;
-        reset_type_mclk_q <= RESET_TYPE_POWER_ON;
-    end else begin
-        reset_type_mclk_d <= reset_type_sys;
-        reset_type_mclk_q <= reset_type_mclk_d;
-    end
-end
-
 // -------------------------------------- reset ------------------------------------
 // Button debounce logic: require button to be stable for ~12ms at 11MHz (2^17 cycles)
 parameter DEBOUNCE_CNT = 17'd131071;  // ~11.9ms at 11MHz
-reg [16:0] debounce_cnt;
-reg btn_reset_n_sync;
-reg btn_reset_n_stable;
+reg [16:0] debounce_cnt = 17'd0;
+(* ASYNC_REG = "TRUE" *) reg btn_reset_n_d = 1'b1;
+(* ASYNC_REG = "TRUE" *) reg btn_reset_n_q = 1'b1;
 
 always @(posedge clk_sys) begin
-    if (reset_reg) begin
-        debounce_cnt <= 17'd0;
-        btn_reset_n_sync <= 1'b1;
-        btn_reset_n_stable <= 1'b1;
-    end else if (btn_reset_n_sync != btn_reset_n_i) begin
-        // Button state changed, reset counter
-        debounce_cnt <= 17'd0;
-        btn_reset_n_sync <= btn_reset_n_i;
-    end else if (debounce_cnt != DEBOUNCE_CNT) begin
-        // Count up while button is stable
-        debounce_cnt <= debounce_cnt + 17'd1;
+    btn_reset_n_d <= btn_reset_n_i;
+    btn_reset_n_q <= btn_reset_n_d;
+end
+
+reg btn_reset_n_stable = 1'b1;
+
+always @(posedge clk_sys) begin
+    if (btn_reset_n_q != btn_reset_n_stable) begin
+        if (debounce_cnt >= DEBOUNCE_CNT - 1) begin
+            btn_reset_n_stable <= btn_reset_n_q;
+            debounce_cnt <= 17'd0;
+        end else begin
+            debounce_cnt <= debounce_cnt + 1'b1;
+        end
     end else begin
-        // Button has been stable for full debounce period
-        btn_reset_n_stable <= btn_reset_n_sync;
+        debounce_cnt <= 17'd0;
     end
 end
 
@@ -306,7 +298,7 @@ parameter RESET_CNT = 15'h0003;
 reg [14:0] reset_cnt = RESET_CNT;
 
 always @(posedge clk_sys) begin
-    if (!pll_locked_q || !btn_reset_n_stable || reset_request_edge) begin
+    if (!btn_reset_n_stable || reset_request_edge || power_on_flag) begin
         reset_cnt <= RESET_CNT;
         reset_reg <= 1'b1;
 
@@ -317,6 +309,9 @@ always @(posedge clk_sys) begin
         end else if (reset_request_edge) begin
             reset_type_sys <= RESET_TYPE_SW;
         end
+    end else if(!pll_locked_q) begin
+        reset_cnt <= RESET_CNT;
+        reset_reg <= 1'b1;
     end else if(reset_cnt != 15'h0) begin
         reset_cnt <= reset_cnt - 15'h1;
         reset_reg <= 1'b1;
@@ -335,7 +330,7 @@ assign post_code = (!pll_locked || !pll_locked_q) ? 6'd1 : // PLL not locked
                    post_code_cpu;
 
 // Export postcode to top-level wrapper
-assign postcode_o = "010101"; //post_code;
+assign postcode_o = {pll_locked, pll_locked_q, reset, 1'b1, 1'b1, 1'b1};
 
 wire [31:0] build_timestamp;
 wire cfgclk;
