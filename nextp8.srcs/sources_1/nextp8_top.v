@@ -335,7 +335,7 @@ assign post_code = (!pll_locked || !pll_locked_q) ? 6'd1 : // PLL not locked
                    post_code_cpu;
 
 // Export postcode to top-level wrapper
-assign postcode_o = post_code;
+assign postcode_o = "010101"; //post_code;
 
 wire [31:0] build_timestamp;
 wire cfgclk;
