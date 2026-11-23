@@ -1619,9 +1619,9 @@ reg [63:0] utimer_64bit_prev;  // mclk domain: previous stage 2
 reg [63:0] utimer_64bit_mclk;  // mclk domain: stable value
 reg [31:0] utcnt_1mhz_phase=0;
 reg utimer_pulse;
-// Phase accumulator for 1 MHz from 10.9550561797752809 MHz clk_sys
-// Increment = (1 / 10.9550561797752809) * 2^32 = 392053424.9682051281649176
-localparam UTIMER_INC = 33'd392053425;
+// Phase accumulator for 1 MHz from clk_sys = 50 MHz * 26 / 118 = 11.0169491525 MHz
+// Increment = (1 / 11.0169491525) * 2^32 = 389850877.637
+localparam UTIMER_INC = 33'd389850878;
 always @(negedge clk_sys)
 begin
     // Add fractional increment, pulse on overflow
