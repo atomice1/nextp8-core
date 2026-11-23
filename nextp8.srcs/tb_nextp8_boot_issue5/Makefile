@@ -70,7 +70,32 @@ XSIM = xsim
 # Build directory
 WORK_DIR = xsim.dir
 
-.PHONY: all sim run clean wave help rom
+# Post-implementation timing simulation
+# The netlist and SDF are written from the routed checkpoint by scripts/write_timesim.tcl
+# (regenerated whenever the checkpoint is newer). The netlist is compiled into its own
+# library so its modules (e.g. UART, nextp8) cannot clash with RTL or testbench units.
+VIVADO ?= vivado
+XILINX_VIVADO ?= $(abspath $(dir $(shell which $(XVLOG)))..)
+SCRIPT_DIR = ../../scripts
+XPR ?= ../../nextp8-issue5.xpr
+IMPL_RUN ?= impl_1
+IMPL_JOBS ?= $(shell nproc)
+IMPL_DCP ?= ../../nextp8-issue5.runs/$(IMPL_RUN)/nextp8_top_issue5_routed.dcp
+# SKIP_IMPL=1 uses the existing routed checkpoint without checking it is up to date
+SKIP_IMPL ?= 0
+CORNER ?= slow
+TS_DIR = timesim
+TS_NETLIST = $(TS_DIR)/nextp8_top_issue5_time_$(CORNER).v
+TS_SDF = $(TS_DIR)/nextp8_top_issue5_time_$(CORNER).sdf
+TS_NET_LIB = timesim_net
+TS_TB_LIB = timesim_tb
+TS_SNAPSHOT = exec_tb_time_$(CORNER)
+TS_TIMEOUT ?= 14400
+# slow corner: maximum delays (setup); fast corner: minimum delays (hold)
+TS_DELAY = $(if $(filter fast,$(CORNER)),--mindelay,--maxdelay)
+GLBL = $(XILINX_VIVADO)/data/verilog/src/glbl.v
+
+.PHONY: all sim run clean wave help rom timing-impl timing-netlist timing-compile timing-elaborate timing-sim timing-run timing-wave FORCE
 
 all: rom sim
 
@@ -138,10 +163,81 @@ wave:
 		echo "ERROR: No waveform database found. Run simulation first."; \
 	fi
 
+# ---------------------------------------------------------------------------
+# Post-implementation timing simulation
+# ---------------------------------------------------------------------------
+
+# Re-run synthesis/implementation (through route_design) if Vivado reports the project's
+# runs out of date. The checkpoint's timestamp only changes when the run is redone, so the
+# netlist below is only rewritten when needed.
+ifneq ($(SKIP_IMPL),1)
+$(IMPL_DCP): FORCE
+	@echo "=== Checking $(IMPL_RUN) in $(XPR) is up to date ==="
+	$(VIVADO) -mode batch -nojournal -nolog -source $(SCRIPT_DIR)/update_impl.tcl \
+		-tclargs $(XPR) $(IMPL_RUN) $(IMPL_JOBS)
+	@echo ""
+endif
+
+FORCE:
+
+timing-impl: $(IMPL_DCP)
+
+# Write the timing netlist + SDF from the routed checkpoint
+$(TS_NETLIST): $(IMPL_DCP) $(SCRIPT_DIR)/write_timesim.tcl
+	@echo "=== Writing timing netlist and SDF ($(CORNER) corner) from $(IMPL_DCP) ==="
+	$(VIVADO) -mode batch -nojournal -nolog -source $(SCRIPT_DIR)/write_timesim.tcl \
+		-tclargs $(IMPL_DCP) $(TS_NETLIST) $(TS_SDF) $(CORNER)
+	@echo ""
+
+timing-netlist: $(TS_NETLIST)
+
+timing-compile: $(TS_NETLIST) bootstrap_rom.mem
+	@echo "=== Compiling timing netlist and testbench ==="
+	$(XVLOG) --relax -work $(TS_NET_LIB) $(TS_NETLIST)
+	$(XVLOG) -work $(TS_TB_LIB) $(GLBL)
+	$(XVLOG) --sv -work $(TS_TB_LIB) ../models/sram.sv exec_tb.sv
+	$(XVHDL) -work $(TS_TB_LIB) tb_uart.vhd
+	@echo ""
+
+timing-elaborate: timing-compile
+	@echo "=== Elaborating timing simulation ($(CORNER) corner, $(TS_DELAY)) ==="
+	$(XELAB) $(TS_TB_LIB).$(TOP) $(TS_TB_LIB).glbl -s $(TS_SNAPSHOT) -debug typical \
+		--relax --mt auto $(TS_DELAY) \
+		--timescale 1ns/1ps \
+		--generic_top MEM_FILE=$(MEM_FILE) \
+		--generic_top POST_TARGET=$(POST_TARGET) \
+		-L $(TS_NET_LIB) -L simprims_ver -L secureip \
+		-transport_int_delays -pulse_r 0 -pulse_int_r 0 -pulse_e 0 -pulse_int_e 0
+	@echo ""
+
+timing-sim: timing-elaborate
+	@echo "=== Running timing simulation (timeout: $(TS_TIMEOUT)s) ==="
+	@timeout $(TS_TIMEOUT) $(XSIM) $(TS_SNAPSHOT) -runall || \
+		(if [ $$? -eq 124 ]; then \
+			echo "ERROR: Timing simulation timed out after $(TS_TIMEOUT) seconds"; \
+			exit 1; \
+		else \
+			exit $$?; \
+		fi)
+	@echo ""
+	@echo "=== Timing simulation complete ==="
+
+# Run the timing simulation again without rebuilding
+timing-run:
+	@timeout $(TS_TIMEOUT) $(XSIM) $(TS_SNAPSHOT) -runall
+
+timing-wave:
+	@if [ -f $(TS_SNAPSHOT).wdb ]; then \
+		$(XSIM) --gui $(TS_SNAPSHOT).wdb & \
+	else \
+		echo "ERROR: No timing waveform database found. Run 'make timing-sim' first."; \
+	fi
+
 # Clean generated files
 clean:
 	@echo "=== Cleaning generated files ==="
 	rm -rf $(WORK_DIR)
+	rm -rf $(TS_DIR)
 	rm -rf .Xil
 	rm -f *.jou *.log *.pb
 	rm -f *.wdb
@@ -164,11 +260,22 @@ help:
 	@echo "  make run	  - Run simulation (skip recompile)"
 	@echo "  make wave	 - Open waveform viewer"
 	@echo "  make clean	- Remove all generated files"
+	@echo "  make timing-sim  - Post-implementation timing simulation. Re-runs synthesis and"
+	@echo "                     implementation first if Vivado reports them out of date, then"
+	@echo "                     writes the netlist + SDF if the routed checkpoint changed"
+	@echo "  make timing-impl - Only bring the implementation up to date"
+	@echo "  make timing-run  - Re-run the timing simulation (skip rebuild)"
+	@echo "  make timing-wave - Open the timing simulation waveform"
 	@echo "  make help	 - Show this help message"
 	@echo ""
 	@echo "Options:"
 	@echo "  TIMEOUT=<sec>	  - Simulation timeout in seconds (default: 60)"
 	@echo "  MEM_FILE=<file>	 - Memory file to load into SRAM (default: hello_test_rom.mem)"
+	@echo "  CORNER=slow|fast - Timing corner for timing-sim (default: slow; fast uses min delays)"
+	@echo "  IMPL_DCP=<file>  - Routed checkpoint (default: $(IMPL_DCP))"
+	@echo "  SKIP_IMPL=1      - Use the existing routed checkpoint without checking it"
+	@echo "  IMPL_JOBS=<n>    - Parallel jobs for synthesis/implementation (default: nproc)"
+	@echo "  TS_TIMEOUT=<sec> - Timing simulation timeout in seconds (default: 14400)"
 	@echo ""
 	@echo "Examples:"
 	@echo "  make\t\t\t\t  # Run with defaults"

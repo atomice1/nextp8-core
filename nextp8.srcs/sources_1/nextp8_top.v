@@ -22,7 +22,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 
-`timescale 1ns / 1ps  // explicit: SRAM_PIN_DLY below is in ns
+`timescale 1ns / 1ps  // explicit: SRAM_PIN_DLY (simulation-only pin delay) is in ns
 `default_nettype none
 
  module nextp8 #(
@@ -370,13 +370,15 @@ wire cpu_ram = cpu_addr[23:22] == 2'b00 && !rom_0_active;
 wire cpu_rom = (cpu_addr[23:16] == 8'hf0) || rom_0_active;
 
 // Bus timing:
-//   CPU writes: 1 cycle  - strobed and completed in the cpu_start cycle
-//   CPU reads:  2 cycles - cpu_start cycle presents address/strobes, rd_wait cycle completes
-//   DMA reads:  2 cycles - dma_grant cycle, then dma_wait cycle
+//   CPU reads:         2 cycles - cpu_start cycle presents address/strobes, rd_wait cycle completes
+//   CPU SRAM writes:   2 cycles - cpu_start cycle presents address/data, wr_wait cycle pulses WE#
+//   other CPU writes:  1 cycle  - strobed and completed in the cpu_start cycle
+//   DMA reads:         2 cycles - dma_grant cycle, then dma_wait cycle
 // cpu_start is high for exactly one cycle per bus access and never coincides with a
 // DMA grant, so side-effecting MMIO strobes (memio_go etc.) fire exactly once.
 wire cpu_start;         // assigned in the memory access section
 reg  rd_wait = 1'b0;    // second cycle of a 2-cycle CPU read
+reg  wr_wait = 1'b0;    // second cycle of a 2-cycle CPU SRAM write
 reg  dma_wait = 1'b0;   // second cycle of a 2-cycle audio DMA read
 wire dma_grant;  // assigned in the memory access section
 wire sram_access = (!dma_wait && cpu_ram && !cpu_idle && !rom_0_active && !dma_grant);
@@ -1344,37 +1346,45 @@ end
 
 // -------------------------------------------------------------------------
 // CPU bus cycle control
-//   writes: 1 cycle  (cpu_start cycle; CPU continues at its end)
-//   reads:  2 cycles (cpu_start cycle, then rd_wait cycle; CPU samples at its end)
-// The external SRAM pins (via sram_access) only settle ~12 ns after the rising edge
-// because TG68K addr_out/busstate are combinational, so SRAM reads need the second
-// cycle (tAA = 10 ns). The pins do not switch between the two cycles of a read: the CPU
-// is stalled, and dma_grant/dma_wait (the only other inputs to sram_access) are never set
-// during a CPU read.
+//   reads:        2 cycles (cpu_start cycle, then rd_wait cycle; CPU samples at its end)
+//   SRAM writes:  2 cycles (cpu_start cycle, then wr_wait cycle; WE# low in its low phase)
+//   other writes: 1 cycle  (cpu_start cycle; CPU continues at its end)
+// TG68K addr_out/busstate are combinational: in the worst case the SRAM pins and the
+// decodes derived from them (sram_access, sys_wr, ...) settle only ~20-25 ns after the
+// rising edge, so every decision that controls the SRAM strobes is registered at the end of
+// the first cycle (rd_wait, wr_wait, sram_oe_cycle, dma_grant_q) and the strobes in the
+// second cycle are driven from those registers. The pins do not switch between the two
+// cycles of an access: the CPU is stalled, and dma_grant/dma_wait (the only other inputs to
+// sram_access) are never set during a CPU access.
 // A pending audio DMA request blocks cpu_start, and DMA is only granted when no
-// read is half-way through (!rd_wait), so a CPU access is never split by DMA.
+// access is half-way through, so a CPU access is never split by DMA.
 // -------------------------------------------------------------------------
 wire bus_run = pll_locked_mclk_q && !cpu_shutdown;
-assign cpu_start = bus_run && !dma_wait && !cpu_idle && !rd_wait && !p8audio_dma_req_latched;
+assign cpu_start = bus_run && !dma_wait && !cpu_idle && !rd_wait && !wr_wait && !p8audio_dma_req_latched;
+wire sram_wr_start = cpu_start && sram_access && sys_wr;  // first cycle of an SRAM write
 
 always @(posedge mclk) begin
-    if (reset_mclk_q || !bus_run)
+    if (reset_mclk_q || !bus_run) begin
         rd_wait <= 1'b0;
-    else
+        wr_wait <= 1'b0;
+    end else begin
         rd_wait <= cpu_start && cpu_rd;
+        wr_wait <= sram_wr_start;
+    end
 end
 
 // Disabled permanently if cpu_shutdown flag is set (until next reset)
 wire cpu_enable = bus_run && !dma_wait &&
-                  (cpu_idle || (cpu_start && cpu_wr) || rd_wait);
+                  (cpu_idle || (cpu_start && cpu_wr && !(sram_access && sys_wr)) || rd_wait || wr_wait);
 
 // SRAM WE#: ODDR gives a fixed, short clock-to-pad delay.
 //   high phase of mclk: WE# = 1 (D1)
-//   low phase of mclk:  WE# = 0 if an SRAM write is strobed this cycle (D2, sampled at negedge)
-// WE# rises shortly after the rising edge that ends the write, before the TG68K-driven
-// address/data change (tHA/tHD >= 0; checked by the SRAM output constraints in the XDC).
-// No register-driven pin change happens on that edge (see dma_grant_q).
-wire sram_we_req = cpu_start && sram_access && sys_wr;
+//   low phase of mclk:  WE# = 0 in the wr_wait cycle (D2, sampled at the falling edge from the
+//                       wr_wait register, so no TG68K-derived logic is in this half-cycle path)
+// The address/data/byte enables have had the whole first cycle to settle before WE# falls
+// (tSA, tAW, tSD). WE# rises shortly after the rising edge that ends the write, before the
+// TG68K-driven address/data change (tHA/tHD >= 0; checked by the SRAM output constraints in
+// the XDC). No register-driven pin change happens on that edge (see dma_grant_q).
 ODDR #(
     .DDR_CLK_EDGE ("OPPOSITE_EDGE"),
     .INIT         (1'b1),
@@ -1384,34 +1394,63 @@ ODDR #(
     .C  (mclk),
     .CE (1'b1),
     .D1 (1'b1),
-    .D2 (~sram_we_req),
+    .D2 (~wr_wait),
     .R  (1'b0),
     .S  (reset_mclk_q)
 );
 
-// Behavioural simulation only: in hardware these pins (TG68K-driven, combinational) settle
-// ~12 ns after the rising edge, after WE# (ODDR, <= 5.5 ns). In zero-delay RTL simulation they
-// would change at the edge itself, before the unisim ODDR model raises WE# (100 ps clock-to-Q),
-// and the SRAM model would write to the next address/data. A 1 ns delay restores the hardware
-// ordering (#1 = 1 ns; this file sets its own timescale). Delays are not synthesized.
+// SRAM OE#: ODDR, like WE#, low for the whole second cycle of a read (rd_wait of a CPU SRAM
+// read, or dma_wait) and high otherwise. The decision is made a full cycle ahead:
+//   D1 (sampled at the rising edge that starts the cycle): the previous cycle started a CPU
+//      SRAM read or was a DMA grant
+//   D2 (sampled at the falling edge): the same decision, held in sram_oe_cycle
+// OE# goes high early in the cycle after every read, so the SRAM releases the bus (tHZOE <= 5 ns)
+// before TG68K-driven write data reaches the pins (read->write turnaround), and it only falls a
+// full cycle after the FPGA stops driving write data (write->read turnaround).
+// Read timing: OE# falls ~P1 + 1-3 ns, so data is valid from OE# ~P1 + 10 ns (tDOE = 6 ns plus
+// board), well before the sram_rdata capture at P1 + T/2; tAA from the address (valid within
+// ~1 cycle) is the limiting path (see the XDC).
+wire sram_oe_next = (sram_access && cpu_start && cpu_rd) || dma_grant;
+reg  sram_oe_cycle = 1'b0;
+always @(posedge mclk)
+    sram_oe_cycle <= !reset_mclk_q && sram_oe_next;
+ODDR #(
+    .DDR_CLK_EDGE ("OPPOSITE_EDGE"),
+    .INIT         (1'b1),
+    .SRTYPE       ("SYNC")
+) ram_oe_oddr (
+    .Q  (ram_oe_n_o),
+    .C  (mclk),
+    .CE (1'b1),
+    .D1 (~sram_oe_next),
+    .D2 (~sram_oe_cycle),
+    .R  (1'b0),
+    .S  (reset_mclk_q)
+);
+
+// Behavioural simulation only: in hardware the TG68K-driven SRAM pins (combinational) settle
+// ~12-25 ns after the rising edge, after WE#/OE# (ODDRs, ~1-3 ns). In zero-delay RTL simulation
+// they would change at the edge itself, before the unisim ODDR model (100 ps clock-to-Q), so
+// the SRAM model would write to the next address/data and see bus contention that cannot happen
+// in hardware. A 10 ns delay (well within the output budget in the XDC) restores the hardware
+// ordering (#10 = 10 ns; this file sets its own timescale). Delays are not synthesized.
 `ifdef SYNTHESIS
 `define SRAM_PIN_DLY
 `else
-`define SRAM_PIN_DLY #1
+`define SRAM_PIN_DLY #10
 `endif
 assign `SRAM_PIN_DLY ram_addr_o = sram_access ? cpu_addr[21:1] : p8audio_dma_addr_latched[20:0];
 assign `SRAM_PIN_DLY ram_cs_n_o = !(sram_access || dma_access);
-assign `SRAM_PIN_DLY ram_oe_n_o = sram_access ? ~sys_oe : !dma_access;
 assign `SRAM_PIN_DLY ram_lb_n_o = sram_access ? cpu_ds[0] : !dma_access;
 assign `SRAM_PIN_DLY ram_ub_n_o = sram_access ? cpu_ds[1] : !dma_access;
 assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr) ? cpu_dout : 16'bZZZZZZZZZZZZZZZZ;
 `undef SRAM_PIN_DLY
 
-// SRAM read data capture. A CPU SRAM read is 2 cycles (P0 = rising edge starting it):
-//   P0 .. P1   cpu_start cycle: cpu_enable = 0; address/CS#/OE# reach the pins ~P0+12 ns,
-//              data valid at the FPGA ~P0+25 ns (tAA = 10 ns plus I/O and board delays)
-//   P1 .. P2   rd_wait cycle: this register samples at the falling edge, P1+12.3 = P0+36.9 ns
-//              (~12 ns margin); the CPU then samples cpu_din = sram_rdata at P2 (cpu_enable = 1)
+// SRAM read data capture. A CPU SRAM read is 2 cycles (P0 = rising edge starting it, T = period):
+//   P0 .. P1   cpu_start cycle: cpu_enable = 0; address/CS#/LB#/UB# reach the pins within
+//              ~1 cycle in the worst case; data valid at the FPGA tAA (10 ns) + board later
+//   P1 .. P2   rd_wait cycle: OE# low; this register samples at the falling edge, P0 + 1.5T;
+//              the CPU then samples cpu_din = sram_rdata at P2 (cpu_enable = 1)
 // An audio DMA read has the same shape (dma_grant cycle, then dma_wait cycle, whose
 // falling-edge sample is copied to rdata), with the address driven earlier from a register.
 // The register runs every falling edge; only the second-cycle sample of a read is used.
@@ -1435,14 +1474,15 @@ end
 // single flip-flop, so it cannot glitch when several of its conditions change on that edge.
 // Grant next cycle if a request is (or will be) latched and next cycle is not:
 //   the 2nd cycle of a DMA read (dma_grant now), the 2nd cycle of a CPU read
-//   (cpu_start && cpu_rd now), or the cycle after an SRAM write (sram_we_req now).
+//   (cpu_start && cpu_rd now), the 2nd cycle of an SRAM write (sram_wr_start now), or the
+//   cycle after an SRAM write (wr_wait now).
 reg dma_grant_q = 1'b0;
 always @(posedge mclk) begin
     if (reset_mclk_q)
         dma_grant_q <= 1'b0;
     else
         dma_grant_q <= bus_run && !dma_grant && (p8audio_dma_req || p8audio_dma_req_latched) &&
-                       !(cpu_start && cpu_rd) && !sram_we_req;
+                       !(cpu_start && cpu_rd) && !sram_wr_start && !wr_wait;
 end
 assign dma_grant = dma_grant_q;
 

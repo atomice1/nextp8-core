@@ -56,7 +56,7 @@ VHDL_SOURCES = \
 # Simulation parameters
 TOP = exec_tb
 SNAPSHOT = exec_tb_snap
-TIMEOUT ?= 30
+TIMEOUT ?= 60
 MEM_FILE ?= hello_test_rom.mem
 POST_TARGET ?= 12
 
