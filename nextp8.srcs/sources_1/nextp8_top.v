@@ -194,7 +194,7 @@ reg [5:0] post_code_cpu = 6'd3;
 // -------------------------- clock generation -----------------------------
 // -------------------------------------------------------------------------
 
-wire pll_locked, clk_sys, clk325, clk_tmds, clk65, mclk, clk_video;
+wire pll1_locked, pll_hdmi_locked, clk_sys, clk325, clk_tmds, clk65, mclk, clk_video;
 
 pll pll
 (
@@ -202,16 +202,24 @@ pll pll
     .clk_out1  ( clk_sys ),    // 11 MHz
     .clk_out2  ( clk325 ),     // 325 MHz (VCO input for PLL2)
     .clk_out3  ( mclk ),       // 40 MHz
-    .locked    ( pll_locked )
+    .locked    ( pll1_locked )
 );
 
+// pl2 is cascaded from PLL1's clk325, which is not stable until PLL1 locks,
+// so hold pl2 in reset until then (and again if PLL1 ever loses lock).
 pll_hdmi pl2
 (
-    .clk_in1   ( clk325 ),     // 325 MHz input (VCO = 650 MHz)
-    .clk_out1  ( clk65 ),      // 65.0 MHz pixel clock (VCO/10)
-    .clk_out2  ( clk_tmds ),   // 325.0 MHz TMDS clock (VCO/2, exactly 5x clk65)
-    .clk_out3  ( clk_video )   // 32.5 MHz video timing clock (VCO/20, exactly clk65/2)
+    .clk_in1   ( clk325 ),     // 325 MHz input (VCO = 975 MHz)
+    .reset     ( !pll1_locked ),
+    .clk_out1  ( clk65 ),      // 65.0 MHz pixel clock (VCO/15)
+    .clk_out2  ( clk_tmds ),   // 325.0 MHz TMDS clock (VCO/3, exactly 5x clk65)
+    .clk_out3  ( clk_video ),  // 32.5 MHz video timing clock (VCO/30, exactly clk65/2)
+    .locked    ( pll_hdmi_locked )
 );
+
+// Both PLLs must be locked: this gates the system reset (and so the clk65 and
+// clk_video reset synchronizers), the mclk bus and the "PLL not locked" post code.
+wire pll_locked = pll1_locked && pll_hdmi_locked;
 
 
 // ---------------------------------------------------------------------------------
@@ -502,9 +510,8 @@ dac #(11) audioDR
 // Digital audio runs in clk65 domain (audio output clock)
 reg [15:0] da_data;  // clk65 domain (read from da_memory port A)
 reg [12:0] da_address;  // clk65 domain
-reg [11:0] da_cnt;  // clk65 domain
+reg [15:0] da_cnt;  // clk65 domain (same width as da_period)
 reg da_playing;  // clk65 domain
-reg [1:0] da_state;  // clk65 domain
 
 // CDC synchronizers for control signals (mclk -> clk65)
 reg [15:0] da_period=16'd2948;  // mclk domain (written by CPU)
@@ -578,8 +585,7 @@ begin
         volume_control_65_d <= 8'h80;
         volume_control_65_q <= 8'h80;
         da_address <= 13'd0;
-        da_cnt <= 12'd0;
-        da_state <= 2'd0;
+        da_cnt <= 16'd0;
         da_playing <= 1'b0;
     end else begin
         da_period_65_d <= da_period;
@@ -592,22 +598,21 @@ begin
         volume_control_65_q <= volume_control_65_d;
     end
 
-    // Audio playback counter
-    if (da_cnt>16'd0) begin
-        da_cnt<=da_cnt-16'd1;
+    // Audio playback counter: one sample every da_period clk65 ticks
+    // (DA_PERIOD = 65 MHz ticks per sample, e.g. 2948 = 22050 Hz,
+    // 11791 = 5512.5 Hz; see the programmer's model).
+    if (da_cnt != 16'd0) begin
+        da_cnt <= da_cnt - 16'd1;
     end else begin
-        da_cnt<=da_period_65_q;
-        case (da_state)
-        2'd0: begin
-            if (da_playing) da_address<=da_address+13'd1;
-            da_state<=3'd2;
-            end
-        2'd2: begin
-            if (da_start_65_q==1'b1 && da_address==13'd0) da_playing<=1'b1;
-            if (da_start_65_q==1'b0) begin da_playing<=1'b0; da_address<=13'd0; end
-            da_state<=3'd0;
+        da_cnt <= (da_period_65_q != 16'd0) ? da_period_65_q - 16'd1 : 16'd0;
+        if (da_start_65_q == 1'b0) begin
+            da_playing <= 1'b0;
+            da_address <= 13'd0;
+        end else if (!da_playing) begin
+            if (da_address == 13'd0) da_playing <= 1'b1;
+        end else begin
+            da_address <= da_address + 13'd1;
         end
-        endcase
     end
 end
 
@@ -2238,7 +2243,9 @@ hdmi_out_xilinx hdmiqout (
     .tmds_out_n (hdmi_n_o)
 );
 
-hdmi hdmi (
+// FREQ/CTS must match the actual pixel clock: CTS = f_pixel * N / (128 * 48 kHz)
+// = 65 MHz * 6144 / 6144000 = 65000 (the defaults were for an old 64.706 MHz clock).
+hdmi #(.FREQ(65000000), .FS(48000), .CTS(65000), .N(6144)) hdmi (
     .I_CLK_PIXEL (clk65),
     .I_R             ( video_r_q ),
     .I_G             ( video_g_q ),

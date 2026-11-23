@@ -7,12 +7,14 @@
 ##                      ├─ clk_out2 (clk325):     325 MHz     (PLL2 input)
 ##                      └─ clk_out3 (mclk):       40.625 MHz  (CPU/memory)
 ##
-##   PLL2 (pll_hdmi):   325 MHz input from PLL1, VCO = 650 MHz
-##                      ├─ clk_out1 (clk65):      65.0 MHz    (VGA pixel clock, VCO/10)
-##                      └─ clk_out2 (clk_tmds):   325.0 MHz   (HDMI TMDS clock, VCO/2, exactly 5× clk65)
+##   PLL2 (pll_hdmi):   325 MHz input from PLL1 (clk325), VCO = 975 MHz
+##                      ├─ clk_out1 (clk65):      65.0 MHz    (VGA/HDMI pixel clock, VCO/15)
+##                      ├─ clk_out2 (clk_tmds):   325.0 MHz   (HDMI serializer clock, VCO/3, exactly 5× clk65)
+##                      └─ clk_out3 (clk_video):  32.5 MHz    (video timing clock, VCO/30, exactly clk65/2)
+##   All PLL1/PLL2 clocks are derived automatically by Vivado from the clocking IP.
+##   PLL2's outputs are synchronous to each other (same MMCM, phase 0).
 ##
 ##   Generated Clocks:
-##                      ├─ clk_video:   32.5 MHz (clk65 / 2, BUFGCE_DIV, exactly clk65/2)
 ##                      ├─ clk_pcm_8x:  354.8 kHz (audio 8× sample rate)
 ##                      ├─ clk_pcm:     44.35 kHz (audio sample rate)
 ##                      └─ joy_clock:   ~168 Hz   (joystick scanning)
@@ -58,19 +60,11 @@ set_clock_groups -asynchronous -quiet \
 
 set_clock_groups -asynchronous -quiet \
     -group $clk_pcm_8x_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out2]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
     -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
 
 set_clock_groups -asynchronous -quiet \
     -group $clk_pcm_8x_clocks \
     -group [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out2]]
 
 set_clock_groups -asynchronous -quiet \
     -group $clk_pcm_8x_clocks \
@@ -88,10 +82,6 @@ set_clock_groups -asynchronous -quiet \
 set_clock_groups -asynchronous -quiet \
     -group $clk_pcm_clocks \
     -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]]
 
 ## PLL1 clocks: clk_sys (clk_out1) and mclk (clk_out3) are asynchronous
 ## They have CDC synchronizers in the design, so treat as async domains
@@ -172,13 +162,15 @@ set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_ou
 set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]] -min 0.0 [get_ports {audioext_l_o audioext_r_o}]
 
 
-## HDMI outputs: TMDS serializer has internal timing, max delay keeps routing reasonable
-set_max_delay -to [get_ports {hdmi_p_o[*] hdmi_n_o[*]}] 8.0
+## HDMI outputs: each lane (clock lane included) is ODDR (in OLOGIC) -> OBUFDS -> pad, a
+## fixed dedicated path, so the lanes are matched by construction and the sink recovers
+## the data from the TMDS clock lane. There is no meaningful board-level output delay.
+set_false_path -to [get_ports {hdmi_p_o[*] hdmi_n_o[*]}]
 
-## HDMI TMDS serializer: data sampled on clk_tmds (323 MHz), serialized on 10x that
-## Multi-cycle path because data is stable for 2 clk_tmds cycles
-set_multicycle_path -setup 2 -to [get_pins nextp8_inst/hdmiqout/g1[*].to_serial/D*] -from [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out2]]
-set_multicycle_path -hold 1 -to [get_pins nextp8_inst/hdmiqout/g1[*].to_serial/D*] -from [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out2]]
+## HDMI TMDS serializer: the shift registers in hdmiqout feed the ODDR D1/D2 pins
+## with a new bit pair on every clk_tmds (325 MHz) rising edge, and the ODDR
+## (SAME_EDGE) captures both on the next rising edge, so this is an ordinary
+## single-cycle clk_tmds -> clk_tmds path. No multicycle exception is allowed here.
 
 ## Keyboard matrix scanning (on clk_sys 11 MHz)
 set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 15.0 [get_ports keyb_row_o[*]]
@@ -280,9 +272,10 @@ set_false_path -to [get_ports {postcode_o[*] joyp7_o}]
 ## These are paths between different PLLs or async clock domains with proper CDC
 
 ## PLL2 internal crossing: clk_video (32.5 MHz) ↔ clk65 (65.0 MHz)
-## Both from same PLL but treated as async domains - handled with CDC in design
-set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out1_pll_hdmi]
-set_false_path -from [get_clocks clk_out1_pll_hdmi] -to [get_clocks clk_out3_pll_hdmi]
+## These are synchronous (same MMCM, exact 1:2 ratio, phase 0), so they are deliberately
+## NOT excluded: Vivado times the video feed (video_r/g/b, iblank, video_hs/vs -> *_d_reg in
+## the clk65 domain) as an ordinary 15.4 ns path. All bits of a pixel then reach the
+## HDMI encoder in the same clk65 cycle.
 
 ## Async input paths: buttons with synchronizers
 set_false_path -from [get_ports btn_*] -to [get_pins -hierarchical *sync*/D]
@@ -337,11 +330,9 @@ set_false_path -from [get_clocks joy_clock]
 set_false_path -to [get_clocks joy_clock]
 
 
-## Video BRAM to output register paths
-## BRAM outputs are async to video clock, captured in registers
-set_false_path -from [get_cells -hierarchical -filter {NAME =~ *vram* && PRIMITIVE_TYPE =~ BMEM.*}] -to [get_cells nextp8_inst/p8video/VR_reg*]
-set_false_path -from [get_cells -hierarchical -filter {NAME =~ *vram* && PRIMITIVE_TYPE =~ BMEM.*}] -to [get_cells nextp8_inst/p8video/VG_reg*]
-set_false_path -from [get_cells -hierarchical -filter {NAME =~ *vram* && PRIMITIVE_TYPE =~ BMEM.*}] -to [get_cells nextp8_inst/p8video/VB_reg*]
+## (Removed: false paths from the VRAM BRAMs to p8video/V[RGB]_reg. They matched no paths --
+## VRAM port B feeds vdout2_*_d_reg first -- and those paths are synchronous clk_video paths
+## that must be timed anyway.)
 
 ## Multi-cycle path for palette lookup (4 video clocks setup, 3 hold)
 ## Palette data is stable for multiple pixel clocks during rendering
@@ -349,27 +340,18 @@ set_multicycle_path 4 -setup -from [get_cells nextp8_inst/p8video/palette*_video
 set_multicycle_path 3 -hold -from [get_cells nextp8_inst/p8video/palette*_video_reg[*]] -to [get_cells nextp8_inst/p8video/V*_reg[*]]
 
 
-## Audio and InfoFrame CDC from clk_sys to clk_tmds for HDMI audio
-## These are synchronized with multi-stage synchronizers in the design
-set_false_path -from [get_cells nextp8_inst/da_playing_reg] -to [get_cells nextp8_inst/da_playing_tmds_?_reg]
-set_false_path -from [get_cells nextp8_inst/da_mono_reg] -to [get_cells nextp8_inst/da_mono_tmds_?_reg]
-set_false_path -from [get_cells {nextp8_inst/p8audio_pcm_out_sys_q_reg[*]}] -to [get_cells {nextp8_inst/p8audio_pcm_out_tmds_?_reg[*]}]
-set_false_path -from [get_cells {nextp8_inst/p8audio_inst/pcm_out_reg[*]}] -to [get_cells {nextp8_inst/p8audio_pcm_out_tmds_?_reg[*]}]
-
-## HDMI InfoFrame BRAM read from clk_tmds domain to clk_sys domain
-## da_memory is dual-port BRAM: write port on clk_tmds/10, read port on clk_sys
-## This is an asynchronous read - data stability is guaranteed by control logic
-set_false_path -from [get_clocks clk_out3_pll] -to [get_pins {nextp8_inst/da_data_reg[*]/D}]
-
 ## PS/2 keyboard parameter sync (quasi-static control)
 set_false_path -from [get_cells nextp8_inst/params_reg[0]] -to [get_cells {nextp8_inst/keyboard/ps2_keyboard/ps2*_sync_reg[0]}]
 
 
 ## Inter-PLL clock domain crossings
 ## PLL1 (pll): 50MHz input → 11MHz (clk_out1), 325MHz (clk_out2), 40.625MHz (clk_out3)
-## PLL2 (pl2/pll_hdmi): 325MHz input → 65.0MHz (clk_out1), 325.0MHz (clk_out2)
-## These PLLs have no phase relationship despite PLL2 using PLL1's output as input
-## All crossings use proper CDC synchronizers in RTL
+## PLL2 (pl2/pll_hdmi): 325MHz input → 65.0MHz (clk_out1), 325.0MHz (clk_out2), 32.5MHz (clk_out3)
+## Vivado derives PLL2's clocks from PLL1's clk_out2, so all of these are "related", but the
+## clk_sys/mclk ↔ clk65/clk_video ratios have no usable common period. These crossings use
+## CDC synchronizers in RTL and are excluded here.
+## clk325 (PLL1 clk_out2) only drives PLL2's CLKIN, and clk_tmds only drives hdmiqout
+## (fed from clk65). Neither has a crossing to any other clock, so they need no exceptions.
 
 ## mclk (40.625 MHz) ↔ clk_video (32.5 MHz): different PLLs
 set_false_path -from [get_clocks clk_out3_pll] -to [get_clocks clk_out3_pll_hdmi]
@@ -379,25 +361,10 @@ set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out3_pll
 set_false_path -from [get_clocks clk_out3_pll] -to [get_clocks clk_out1_pll_hdmi]
 set_false_path -from [get_clocks clk_out1_pll_hdmi] -to [get_clocks clk_out3_pll]
 
-## clk325 (325 MHz) ↔ clk65 (65.0 MHz): same PLL, different dividers, treat as async
-set_false_path -from [get_clocks clk_out2_pll] -to [get_clocks clk_out1_pll_hdmi]
-set_false_path -from [get_clocks clk_out1_pll_hdmi] -to [get_clocks clk_out2_pll]
-
-## clk325 (325 MHz) ↔ clk_tmds (325.0 MHz): different PLLs despite same frequency
-set_false_path -from [get_clocks clk_out2_pll] -to [get_clocks clk_out2_pll_hdmi]
-set_false_path -from [get_clocks clk_out2_pll_hdmi] -to [get_clocks clk_out2_pll]
-
-## clk325 (325 MHz) ↔ clk_video (32.5 MHz): different PLLs
-set_false_path -from [get_clocks clk_out2_pll] -to [get_clocks clk_out3_pll_hdmi]
-set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out2_pll]
-
-## clk_sys (11 MHz) ↔ clk_tmds (325.0 MHz): different PLLs, audio outputs
-set_false_path -from [get_clocks clk_out1_pll] -to [get_clocks clk_out2_pll_hdmi]
-set_false_path -from [get_clocks clk_out2_pll_hdmi] -to [get_clocks clk_out1_pll]
-
 ## clk_sys (11 MHz) ↔ clk_video (32.5 MHz): different PLLs
 set_false_path -from [get_clocks clk_out1_pll] -to [get_clocks clk_out3_pll_hdmi]
 set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out1_pll]
 
-## VRAM address to BRAM (async path, address stable before read)
-set_false_path -from [get_cells nextp8_inst/p8video/vaddress_reg*] -to [get_cells nextp8_inst/vram/U0/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr/ramloop*ram.r/prim_noinit.ram/DEVICE_7SERIES.NO_BMM_INFO.TRUE_DP.SIMPLE_PRIM36.ram*]
+## (Removed: false path from p8video/vaddress_reg* to nextp8_inst/vram/... -- neither object
+## exists any more (CRITICAL WARNING 12-4739), and vaddress_main/overlay -> VRAM port B is a
+## synchronous clk_video path that must be timed.)

@@ -115,6 +115,13 @@ constant p1_overlay:natural:=136+160+128;-- hsync + hback porch + left border
 constant pno_overlay:natural:=768;   -- visible pixels
 constant p2_overlay:natural:=p1_overlay+pno_overlay;
 constant l2:natural:=l1+lno;  --
+-- HDMI/DVI data-enable window: the full 1024-pixel XGA active area
+-- (hsync 136 + back porch 160 = 296 .. 1319). The 768x768 PICO-8 frame
+-- sits centred inside it with a 128-pixel black border either side.
+-- DE must cover the whole active area: the sink measures the resolution
+-- from DE, so a 768-wide DE is reported as a non-standard 768x768 mode.
+constant p1_de:natural:=136+160;
+constant p2_de:natural:=p1_de+1024;
 constant xdim:natural:=1343; --pixels-1
 constant ydim:natural:=805; --lines
 
@@ -465,6 +472,7 @@ process (clk_video)
     variable overlay_pixel_index: integer range 0 to 15;
     variable system_index: integer range 0 to 31;
     variable vdata: Std_logic_vector(23 downto 0);
+    variable in_frame: boolean;
     variable px_main, px_next_main: natural range 0 to 2047:=0;
     variable px_overlay, px_next_overlay: natural range 0 to 2047:=0;
     variable pixel: natural range 0 to 2047:=0;
@@ -656,8 +664,13 @@ begin
             else
                 screen_index := 0;
             end if;
-            if pixel >= p1_overlay and pixel < p2_overlay and lin >= l1 and lin < l2 then
+            in_frame := pixel >= p1_overlay and pixel < p2_overlay and lin >= l1 and lin < l2;
+            if pixel >= p1_de and pixel < p2_de and lin >= l1 and lin < l2 then
                 iblank <= '0';
+            else
+                iblank <= '1';
+            end if;
+            if in_frame then
                 case px_overlay mod 4 is
                     when 0 =>
                         overlay_pixel_index := to_integer(unsigned(vdin_overlay(11 downto 8)));
@@ -671,7 +684,6 @@ begin
                         overlay_pixel_index := 0;
                 end case;
             else
-                iblank <= '1';
                 overlay_pixel_index := 0;
             end if;
             if overlay_enable = '1' and overlay_pixel_index /= to_integer(unsigned(overlay_key_colour)) then
@@ -744,7 +756,12 @@ begin
                 end if;
             end if;
 
-            vdata := SystemPalette(system_index);
+            -- Border and blanking are always black (not palette entry 0).
+            if in_frame then
+                vdata := SystemPalette(system_index);
+            else
+                vdata := x"000000";
+            end if;
             VR <= vdata(23 downto 16);
             VG <= vdata(15 downto 8);
             VB <= vdata(7 downto 0);

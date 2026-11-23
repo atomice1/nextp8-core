@@ -50,11 +50,11 @@ end entity;
 
 architecture Behavioral of hdmi_out_xilinx is
 
-   signal mod5          : std_logic_vector(2 downto 0);
+   signal mod5          : std_logic_vector(2 downto 0) := "000";
    signal shift_r,
          shift_g,
-         shift_b,
-         shift_clk      : std_logic_vector(9 downto 0);
+         shift_b        : std_logic_vector(9 downto 0) := (others => '0');
+   signal shift_clk     : std_logic_vector(9 downto 0) := "0000011111";
 
    type a_output_bits is array (0 to 3) of std_logic_vector(1 downto 0);
    signal output_bits    : a_output_bits := (others => (others => '0'));
@@ -92,10 +92,16 @@ begin
       -- Convert the TMDS codes into a serial stream, two bits 
       -- at a time using a DDR register
       -- Note: Changed from ODDR2 to ODDR for 7-series compatibility.
+      -- SAME_EDGE is required: it captures D1 and D2 together on the
+      -- rising edge of C (like ODDR2 with DDR_ALIGNMENT => "C0") and
+      -- sends D1 then D2. OPPOSITE_EDGE captures D2 on the falling edge,
+      -- after the shift registers have already moved on to the next bit
+      -- pair, which scrambles the bit order (including the TMDS clock
+      -- channel) and leaves D2 only half a clk_tmds period of setup time.
       --------------------------------------------------------
       to_serial: ODDR
       generic map (
-         DDR_CLK_EDGE => "OPPOSITE_EDGE",
+         DDR_CLK_EDGE => "SAME_EDGE",
          INIT         => '0',
          SRTYPE       => "ASYNC"
       )
