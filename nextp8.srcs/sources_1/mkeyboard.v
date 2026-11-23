@@ -125,7 +125,7 @@ else
                 p8matrix['h23] <= matrix[36];   // 6
                 p8matrix['h33] <= matrix[37];   // ;
                 p8matrix['h34] <= matrix[38];   // " (' and
-                p8matrix['h59] <= matrix[38];   // Right Shift)
+                p8matrix['he5] <= matrix[38];   // Right Shift)
 
                 // ---------- Row 5 ----------
                 // bit6=., bit5=,, bit4=Y, bit3=U, bit2=I, bit1=O, bit0=P
