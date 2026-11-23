@@ -44,7 +44,10 @@ use std.textio.all;
 
 entity p8video is
 generic (
-    VRAM_PIPELINE_LATENCY_PIXELS : natural := 6
+    -- VRAM address-to-data latency in pixels (2 pixels per clk_video cycle).
+    -- nextp8_top: vaddress register (1) + BRAM read (1) + vdout2_*_d (1)
+    -- + vdout2_*_q (1) = 4 cycles = 8 pixels.
+    VRAM_PIPELINE_LATENCY_PIXELS : natural := 8
 );
 port (
     -- Clock and reset
