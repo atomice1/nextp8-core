@@ -149,11 +149,49 @@ _start:
     lea     0x800003, %a0    /* _POST_CODE address */
     move.b  #5, (%a0)
 
+    /* ROM image validation (equivalent to the checks in models/sram.sv).
+     * The ROM overlay is already disabled, so 0x00000000 maps to SRAM and
+     * these checks see the loaded image, not this bootstrap ROM.
+     * Failures report POST codes 50 onwards. */
+    move.l  0x0000, %d0      /* Initial SP from vector 0 */
+    move.l  0x0004, %d1      /* Initial PC from vector 1 */
+
+    /* POST 50: Initial SP is zero */
+    moveq   #50, %d2
+    tst.l   %d0
+    beq     image_fail
+
+    /* POST 51: Initial PC is zero */
+    moveq   #51, %d2
+    tst.l   %d1
+    beq     image_fail
+
+    /* POST 52: Initial PC >= initial SP (unsigned) */
+    moveq   #52, %d2
+    cmp.l   %d0, %d1
+    bhs     image_fail
+
+    /* POST 53: Code at PC is zero. Like the model, use the word at
+     * PC[20:1] (byte address PC & 0x3FFFFE), which also keeps this read
+     * word-aligned and within SRAM. */
+    moveq   #53, %d2
+    move.l  %d1, %d3
+    and.l   #0x3FFFFE, %d3
+    movea.l %d3, %a0
+    tst.w   (%a0)
+    beq     image_fail
+
     /* Read vector table from SRAM at 0x00000000 for SP and PC */
     /* After disable, 0x00000000 now maps to SRAM containing loader.bin */
-    move.l  0x0000, %sp      /* Initial SP from vector 0 */
-    move.l  0x0004, %a0      /* Initial PC from vector 1 */
+    movea.l %d0, %sp         /* Initial SP from vector 0 */
+    movea.l %d1, %a0         /* Initial PC from vector 1 */
     jmp     (%a0)
+
+image_fail:
+    /* POST code in d2 (50+): ROM image validation failed - halt */
+    lea     _POST_CODE, %a0
+    move.b  %d2, (%a0)
+    bra     halt_loop
 
 validation_fail:
     /* POST 49: Validation failed - halt */
