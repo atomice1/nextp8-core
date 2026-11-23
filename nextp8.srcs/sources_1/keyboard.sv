@@ -41,10 +41,11 @@ module keyboard #(
     input  wire [2:0] led_status
 );
 
-reg [2:0] led_status_prev;
-reg ps2_led_status_changed;
-
-assign ps2_led_status_changed = (led_status_prev != led_status);
+// LED state last sent to the keyboard. Comparing against this (rather than detecting
+// a change from the previous cycle) means a change made while the keyboard is still
+// initializing or while an earlier LED update is being sent is not lost.
+reg [2:0] led_status_sent;
+wire ps2_led_status_changed = (led_status_sent != led_status);
 
 reg [255:0] p8matrix;
 
@@ -108,12 +109,9 @@ always @(posedge clk) begin
         init_state <= INIT_IDLE;
         init_counter <= 20'd0;
         tx_start <= 1'b0;
-        led_status_prev <= 3'd0;
+        led_status_sent <= 3'd0;  // Initialization turns all LEDs off
     end else begin
         tx_start <= 1'b0;  // Default
-
-        // Edge detection for LED status change
-        led_status_prev <= led_status;
 
         case (init_state)
             INIT_IDLE: begin
@@ -290,7 +288,8 @@ always @(posedge clk) begin
             LED_SEND_DATA: begin
                 // Send LED status byte (bits [2:0] = LED states)
                 if (!tx_busy) begin
-                    tx_data <= led_status;
+                    tx_data <= {5'd0, led_status};
+                    led_status_sent <= led_status;
                     tx_start <= 1'b1;
                     init_state <= LED_WAIT_DATA_ACK;
                 end
