@@ -437,8 +437,8 @@ wire front_mem = cpu_addr[23:13] == 11'b11000000001;                     // $c02
 wire overlay_back_mem  = cpu_addr[23:13] == 11'b11000000010;             // $c04000 - $c05fff
 wire overlay_front_mem = cpu_addr[23:13] == 11'b11000000011;             // $c06000 - $c07fff
 wire pal_mem = cpu_act && (cpu_addr[23:5]  == 19'b1100000010000000000);  // $c08000 - $c0801f
-wire sec_pal_mem = cpu_act && (cpu_addr[23:4] == 20'b11000000100000000010); // $c08020 - $c0802f
-wire hc_bf_mem   = cpu_act && (cpu_addr[23:4] == 20'b11000000100000000011); // $c08030 - $c0803f
+wire sec_pal_mem = cpu_act && (cpu_addr[23:4] == 20'b11000000100000000011); // $c08030 - $c0803f
+wire hc_bf_mem   = cpu_act && (cpu_addr[23:4] == 20'b11000000100000000100); // $c08040 - $c0804f
 wire da_mem  = cpu_act && (cpu_addr[23:14] == 10'b1100000011);           // $c0c000 - $c0ffff
 
 reg [15:0] rdata;                // Audio DMA read data
