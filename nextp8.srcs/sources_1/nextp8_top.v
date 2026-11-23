@@ -1064,8 +1064,9 @@ end
 (* ASYNC_REG = "TRUE" *) reg reset_video_d = 1'b1, reset_video_q = 1'b1;
 
 // Video RAM read pipeline (clk_video domain). VRAM port B is clocked by clk_video,
-// so this is not a clock domain crossing: the two registers make up the
-// 3-cycle address-to-data latency p8video expects (VRAM_PIPELINE_LATENCY_PIXELS).
+// so this is not a clock domain crossing. With p8video's vaddress register and
+// the BRAM read, these two registers make a 4-cycle (8-pixel) address-to-data
+// latency, which must match p8video's VRAM_PIPELINE_LATENCY_PIXELS.
 reg [15:0] vdout2_main_d, vdout2_main_q;
 reg [15:0] vdout2_overlay_d, vdout2_overlay_q;
 
@@ -1385,6 +1386,24 @@ always @(posedge mclk) begin
     end
 end
 
+// SRAM data bus drive enable. The FPGA only drives ram_data_io from the wr_wait cycle of an
+// SRAM write through the cycle after it, never from the TG68K-derived decode alone: that
+// decode (sram_access && sys_wr) glitches while the TG68K outputs settle at the start of
+// every bus cycle, and a glitch just after a read (while OE# is still low or the SRAM is
+// within tHZOE) would make the FPGA and SRAM drive the bus at the same time.
+//   wr_wait cycle:       driven (data valid ~5 ns in, well before tSD ahead of WE# rising)
+//   cycle after a write: driven only while the TG68K still presents the write (tHD after
+//                        WE# rises; the next access's decode then turns it off)
+// A single register that stays 1 across the edge ending the write, so the enable cannot
+// glitch off just before WE# rises.
+reg sram_drive_en = 1'b0;
+always @(posedge mclk) begin
+    if (reset_mclk_q || !bus_run)
+        sram_drive_en <= 1'b0;
+    else
+        sram_drive_en <= sram_wr_start || wr_wait;
+end
+
 // Disabled permanently if cpu_shutdown flag is set (until next reset)
 wire cpu_enable = bus_run && !dma_wait &&
                   (cpu_idle || (cpu_start && cpu_wr && !(sram_access && sys_wr)) || rd_wait || wr_wait);
@@ -1455,7 +1474,7 @@ assign `SRAM_PIN_DLY ram_addr_o = sram_access ? cpu_addr[21:1] : p8audio_dma_add
 assign `SRAM_PIN_DLY ram_cs_n_o = !(sram_access || dma_access);
 assign `SRAM_PIN_DLY ram_lb_n_o = sram_access ? cpu_ds[0] : !dma_access;
 assign `SRAM_PIN_DLY ram_ub_n_o = sram_access ? cpu_ds[1] : !dma_access;
-assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr) ? cpu_dout : 16'bZZZZZZZZZZZZZZZZ;
+assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr && sram_drive_en) ? cpu_dout : 16'bZZZZZZZZZZZZZZZZ;
 `undef SRAM_PIN_DLY
 
 // SRAM read data capture. A CPU SRAM read is 2 cycles (P0 = rising edge starting it, T = period):

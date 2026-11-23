@@ -101,8 +101,9 @@ set_output_delay -clock $sram_clk -min [expr {-$sram_we_max}] [get_ports {ram_ad
 set_max_delay $sram_we_max -from $sram_clk -to $sram_ddr
 set_min_delay $sram_we_min -from $sram_clk -to $sram_ddr
 ## The tHA hold check only matters for the TG68K-driven paths that change at the end of a
-## write. Register-driven paths (dma_grant_q/dma_wait/rd_wait/wr_wait/p8audio_dma_addr_latched)
-## never change on the edge that ends an SRAM write, so exclude them from the output hold check.
+## write. The register-driven paths to these pins (dma_grant_q, dma_wait, sram_drive_en,
+## p8audio_dma_addr_latched) never change on the edge that ends an SRAM write, so exclude them
+## from the output hold check.
 set_false_path -hold -from [get_cells -hier -filter {IS_SEQUENTIAL && NAME !~ "nextp8_inst/tg68k/*"}] -to [get_ports {ram_addr_o[*] ram_cs_n_o ram_lb_n_o ram_ub_n_o ram_data_io[*]}]
 
 ## Read data (CPU and audio DMA): launched at the rising edge of the first read cycle, valid at
@@ -161,11 +162,11 @@ set_false_path -to   [get_ports {joysel_o keyb_row_o[*] esp_tx_o sd_cs0_n_o sd_c
 ## several clk_pcm_8x cycles.
 create_waiver -type CDC -id {CDC-1} -user nextp8 \
     -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && (NAME =~ *_sys_8x_reg* || NAME =~ *_req_8x_reg* || NAME =~ *sfx_notes_reg*)}] -filter {IS_CLOCK}] \
-    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL}] -filter {DIRECTION == IN && !IS_CLOCK}] \
+    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL && (NAME =~ *_8x_reg* || NAME =~ *pcm_state_reg* || NAME =~ *stat_sfx_index_reg*)}] -filter {DIRECTION == IN && !IS_CLOCK}] \
     -description {Load handshake: data stable, consumed only on the synchronized load_done strobe}
 create_waiver -type CDC -id {CDC-15} -user nextp8 \
     -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && (NAME =~ *_sys_8x_reg* || NAME =~ *_req_8x_reg* || NAME =~ *sfx_notes_reg*)}] -filter {IS_CLOCK}] \
-    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL}] -filter {DIRECTION == IN && !IS_CLOCK}] \
+    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL && (NAME =~ *_8x_reg* || NAME =~ *pcm_state_reg* || NAME =~ *stat_sfx_index_reg*)}] -filter {DIRECTION == IN && !IS_CLOCK}] \
     -description {Load handshake: data stable, consumed only on the synchronized load_done strobe}
 
 ## Custom instrument load (clk_pcm_8x -> mclk): the wave ID is held until the request
