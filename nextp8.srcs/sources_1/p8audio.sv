@@ -493,6 +493,17 @@ wire      loop_def = loop_start_seen && loop_end_seen; // mclk: Loop active when
 
 reg [3:0] seq_played_mask;                // mclk: Channels triggered by current pattern
 
+// Pattern completion detection. voice_done is a one-clk_pcm_8x-cycle pulse seen through
+// a 2-flop synchronizer, so it is high for hundreds of mclk cycles, far longer than the
+// sequencer takes to load the next pattern; and channels force-stopped at the end of a
+// pattern report done up to one context round (8 clk_pcm_8x cycles) later. So done is
+// latched as rising edges (one pulse advances at most one pattern), and for a blanking
+// period after each pattern starts done and pass-done are ignored. The period (4096 mclk
+// cycles, ~186 us) covers those delays and is far shorter than one note (>= 183 samples).
+reg [3:0]  voice_done_prev;               // mclk: voice_done edge detect
+reg [3:0]  seq_done_seen;                 // mclk: done edges seen since the blanking period
+reg [11:0] seq_done_blank;                // mclk: blanking counter (0 = done/pass-done valid)
+
 reg [15:0] stat_music_pattern;            // mclk: Current pattern index (stat 54)
 reg [15:0] stat_music_pattern_count;      // mclk: Pattern loop count (stat 55)
 reg [15:0] stat_music_tick_count;         // mclk: Note tick count (stat 56)
@@ -597,6 +608,9 @@ always @(posedge mclk) begin
         // Sequencer resets
         seq_dma_req<=0; fb_idx<=0; scan_frame<=0;
         seq_played_mask <= 4'b0000;
+        voice_done_prev <= 4'b0000;
+        seq_done_seen <= 4'b0000;
+        seq_done_blank <= 12'd0;
         user_sfx_mask  <= 4'b0000;
         loop_start_seen<=0; loop_end_seen<=0; loop_start<=0; loop_end<=0; stop_on_loop<=0;
         stat_music_pattern<=0; stat_music_pattern_count<=0;
@@ -616,6 +630,15 @@ always @(posedge mclk) begin
         play_strobe_sys <= 4'd0;
         force_stop_sys <= 4'b0000; force_release_sys <= 4'b0000;
         seq_dma_req<=0;
+
+        // Pattern completion: latch done edges, except during the blanking period
+        voice_done_prev <= voice_done;
+        if (seq_done_blank != 12'd0) begin
+            seq_done_blank <= seq_done_blank - 12'd1;
+            seq_done_seen <= 4'b0000;
+        end else begin
+            seq_done_seen <= seq_done_seen | (voice_done & ~voice_done_prev);
+        end
 
         // SFX command handler
         if (write_en && address==ADDR_SFX_CMD[7:1]) begin
@@ -787,6 +810,8 @@ always @(posedge mclk) begin
                 if (frame_bytes[1][7]) begin loop_end<=cur_frame;   loop_end_seen<=1'b1; end
                 if (frame_bytes[2][7]) begin stop_on_loop<=1'b1; end
                 stat_music_tick_count <= 0;  // reset per-pattern tick counter (matches PICO-8 stat(56) behavior)
+                seq_done_blank <= 12'hFFF;   // ignore stale done/pass-done from the previous pattern
+                seq_done_seen <= 4'b0000;
                 // If end_loop seen but no begin_loop found yet, scan backward to find it
                 if (frame_bytes[1][7] && !loop_start_seen && !frame_bytes[0][7] && cur_frame != 0) begin
                     scan_frame <= cur_frame - 1;
@@ -828,9 +853,9 @@ always @(posedge mclk) begin
                 // - Otherwise: advance when leftmost non-looping channel finishes
                 if (seq_played_mask == 4'b0000) begin
                     music_state <= MUSIC_STOPPING;
-                end else if
+                end else if (seq_done_blank == 12'd0 &&
                     ((all_looping && voice_pass_done[leftmost_triggered]) ||
-                    (!all_looping && voice_done[leftmost_nonloop])) begin
+                    (!all_looping && seq_done_seen[leftmost_nonloop]))) begin
                     music_state <= MUSIC_ADVANCE;
                 end else begin
                     // Note tick counter: only advance while playing and not transitioning to ADVANCE
