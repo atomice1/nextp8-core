@@ -527,6 +527,7 @@ reg [3:0] custom_load_toggle_pcm;         // One bit per voice (0-3)
 reg [2:0] custom_load_wave_pcm [0:3];     // Wave ID per voice
 (* ASYNC_REG = "TRUE" *) reg [3:0] custom_load_toggle_sys;      // CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg [3:0] custom_load_toggle_sys_q;    // CDC stage 2
+reg [3:0] custom_load_toggle_sys_prev;                          // edge detect
 
 //==============================================================
 // Current Context Wires (mux into current context)
@@ -546,11 +547,18 @@ wire [1:0] filt_detune = filt_detune_8x[ctx_idx];
 wire [1:0] filt_reverb = filt_reverb_8x[ctx_idx];
 wire [1:0] filt_dampen = filt_dampen_8x[ctx_idx];
 
-// Combinatorial status outputs (derived from FSM state)
-assign voice_busy[0] = (pcm_state[1] != PCM_IDLE);
-assign voice_busy[1] = (pcm_state[3] != PCM_IDLE);
-assign voice_busy[2] = (pcm_state[5] != PCM_IDLE);
-assign voice_busy[3] = (pcm_state[7] != PCM_IDLE);
+// Status outputs (derived from FSM state). voice_busy crosses to clk_sys, so it
+// must come straight from a register: decoding pcm_state combinationally in
+// front of the synchronizer could let a glitch be captured.
+reg [3:0] voice_busy_r;
+always @(posedge clk_pcm_8x) begin
+    if (!resetn_pcm_8x)
+        voice_busy_r <= 4'b0000;
+    else
+        voice_busy_r <= {pcm_state[7] != PCM_IDLE, pcm_state[5] != PCM_IDLE,
+                         pcm_state[3] != PCM_IDLE, pcm_state[1] != PCM_IDLE};
+end
+assign voice_busy = voice_busy_r;
 
 // Aliases for current playback state
 wire [5:0] sfx_length_val = sfx_length_val_8x[ctx_idx];
@@ -883,7 +891,7 @@ always @(posedge clk_sys) begin
         // Handle custom instrument load requests from clk_pcm_8x
         // Check the 4 voices, loading into their paired CUSTOM contexts (0,2,4,6)
         for (i=0; i<4; i=i+1) begin
-            if (custom_load_toggle_sys[i] != custom_load_toggle_sys_q[i]) begin
+            if (custom_load_toggle_sys_q[i] != custom_load_toggle_sys_prev[i]) begin
                 pending_load_sys[ctx_from_voice(i, 1'b0)] <= 1'b1;
                 sfx_index_req_8x[ctx_from_voice(i, 1'b0)] <= {3'b0, custom_load_wave_pcm[i]};
                 sfx_offset_req_8x[ctx_from_voice(i, 1'b0)] <= 6'd0;
@@ -1053,18 +1061,27 @@ end
 //==============================================================
 
 // Toggle synchronizers and sticky flags(clk_pcm_8x domain)
+// Each toggle goes through a 2-flop synchronizer (stage 1, stage 2); a third,
+// ordinary register holds the previous stage-2 value for edge detection, so
+// the possibly-metastable stage 1 never feeds logic.
 (* ASYNC_REG = "TRUE" *) reg [7:0] load_done_toggle_pcm;        // CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg [7:0] load_done_toggle_pcm_q;      // CDC stage 2
+reg [7:0] load_done_toggle_pcm_prev;                            // edge detect
 reg [7:0] load_done_pcm_sticky;  // Sticky flag for load completion (persist until cleared)
 
 // Force stop/release synchronizers and sticky flags
 (* ASYNC_REG = "TRUE" *) reg [7:0] force_stop_toggle_pcm;       // CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg [7:0] force_stop_toggle_pcm_q;     // CDC stage 2
+reg [7:0] force_stop_toggle_pcm_prev;                           // edge detect
 reg [7:0] force_stop_pcm_sticky;  // Sticky flags for force_stop (persist until cleared)
 
 (* ASYNC_REG = "TRUE" *) reg [7:0] force_release_toggle_pcm;    // CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg [7:0] force_release_toggle_pcm_q;  // CDC stage 2
+reg [7:0] force_release_toggle_pcm_prev;                        // edge detect
 reg [7:0] force_release_pcm_sticky;  // Sticky flags for force_release (persist until cleared)
+
+// Global run enable (clk_sys -> clk_pcm_8x)
+(* ASYNC_REG = "TRUE" *) reg run_pcm_d, run_pcm_q;
 
 // HWFX synchronizers (clk_sys -> clk_pcm_8x)
 always @(posedge clk_sys) begin
@@ -1086,9 +1103,11 @@ always @(posedge clk_sys) begin
     if (!resetn_sys) begin
         custom_load_toggle_sys <= 4'd0;
         custom_load_toggle_sys_q <= 4'd0;
+        custom_load_toggle_sys_prev <= 4'd0;
     end else begin
         custom_load_toggle_sys <= custom_load_toggle_pcm;
         custom_load_toggle_sys_q <= custom_load_toggle_sys;
+        custom_load_toggle_sys_prev <= custom_load_toggle_sys_q;
     end
 end
 
@@ -1097,20 +1116,31 @@ always @(posedge clk_pcm_8x) begin
     if (!resetn_pcm_8x) begin
         load_done_toggle_pcm <= 8'd0;
         load_done_toggle_pcm_q <= 8'd0;
+        load_done_toggle_pcm_prev <= 8'd0;
         force_stop_toggle_pcm <= 8'd0;
         force_stop_toggle_pcm_q <= 8'd0;
+        force_stop_toggle_pcm_prev <= 8'd0;
         force_release_toggle_pcm <= 8'd0;
         force_release_toggle_pcm_q <= 8'd0;
+        force_release_toggle_pcm_prev <= 8'd0;
+        run_pcm_d <= 1'b0;
+        run_pcm_q <= 1'b0;
     end else begin
-        // Two-stage synchronizers
+        // Two-stage synchronizers, plus previous value for edge detection
         load_done_toggle_pcm <= load_done_toggle_sys;
         load_done_toggle_pcm_q <= load_done_toggle_pcm;
+        load_done_toggle_pcm_prev <= load_done_toggle_pcm_q;
 
         force_stop_toggle_pcm <= force_stop_toggle_sys;
         force_stop_toggle_pcm_q <= force_stop_toggle_pcm;
+        force_stop_toggle_pcm_prev <= force_stop_toggle_pcm_q;
 
         force_release_toggle_pcm <= force_release_toggle_sys;
         force_release_toggle_pcm_q <= force_release_toggle_pcm;
+        force_release_toggle_pcm_prev <= force_release_toggle_pcm_q;
+
+        run_pcm_d <= run;
+        run_pcm_q <= run_pcm_d;
     end
 end
 
@@ -1137,9 +1167,9 @@ always @(posedge clk_pcm_8x) begin
 end
 
 // Edge detection strobes (transient, single-cycle pulses)
-wire [7:0] force_stop_strobe = force_stop_toggle_pcm ^ force_stop_toggle_pcm_q;
-wire [7:0] force_release_strobe = force_release_toggle_pcm ^ force_release_toggle_pcm_q;
-wire [7:0] load_done_strobe = load_done_toggle_pcm ^ load_done_toggle_pcm_q;
+wire [7:0] force_stop_strobe = force_stop_toggle_pcm_q ^ force_stop_toggle_pcm_prev;
+wire [7:0] force_release_strobe = force_release_toggle_pcm_q ^ force_release_toggle_pcm_prev;
+wire [7:0] load_done_strobe = load_done_toggle_pcm_q ^ load_done_toggle_pcm_prev;
 
 //==============================================================
 // Load Done Handler Task (clk_pcm_8x domain)
@@ -2209,7 +2239,7 @@ always @(posedge clk_pcm_8x) begin
             custom_pcm_out[voice_idx] <= 0;
         end
 
-        if (run) begin
+        if (run_pcm_q) begin
             // State machine for current context
             case (pcm_state[ctx_idx])
                 PCM_IDLE: begin

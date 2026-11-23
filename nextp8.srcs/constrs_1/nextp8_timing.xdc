@@ -43,8 +43,10 @@ create_generated_clock -name joy_clock \
 ## Asynchronous (crossings go through synchronizers in RTL):
 ##   PLL1 <-> PLL2             related on paper (PLL2 is fed from PLL1), but the periods have
 ##                             no usable common edge (mclk/clk_video edges can be 0.77 ns apart)
-##   clk_pcm_8x / clk_pcm      edge-aligned with clk_sys, but the fabric divider + BUFG adds
-##                             ~5 ns of insertion delay, so the RTL treats them as asynchronous
+##   clk_pcm_8x / clk_pcm      audio clock family: synchronous to each other (exactly 8:1),
+##                             asynchronous to everything else by design. That they are
+##                             currently divided down from clk_sys is an implementation
+##                             detail the RTL must not rely on.
 ##   joy_clock                 period too long for Vivado to expand against other clocks
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins {nextp8_inst/pll/clk_out1 nextp8_inst/pll/clk_out3}]] \

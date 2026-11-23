@@ -57,6 +57,11 @@ signal rptr1, rptr2: natural range 0 to rblen := 0;
 signal tptr1, tptr2: natural range 0 to tblen := 0;
 signal rstate,tstate: natural range 0 to 15 :=0 ;
 signal rx0,rx1:std_logic:='1';
+-- 2-flop synchronizer for the asynchronous Rx pin; only rx_sync is used below
+signal rx_meta,rx_sync:std_logic:='1';
+attribute ASYNC_REG : string;
+attribute ASYNC_REG of rx_meta : signal is "TRUE";
+attribute ASYNC_REG of rx_sync : signal is "TRUE";
 
 begin
 
@@ -66,6 +71,7 @@ begin
 
     begin
         if  clk'EVENT  and clk = '1' then
+            rx_meta<=Rx; rx_sync<=rx_meta;
             if (reset='1') then
                 rptr1<=0; rptr2<=0; data_ready<='0'; ready<='1'; rcounter<=1; rstate<=0; tstate<=0;
                 tcounter<=1; tptr1<=0; tptr2<=0; dr<=false; rd<=true; wa_flag:=false; ra_flag:=false;
@@ -74,16 +80,16 @@ begin
             else
                 rcounter<=rcounter+1;
                 tcounter<=tcounter+1;
-                rx1<=Rx; rx0<=rx1;
-                if rcounter=speed or (rstate=0 and rx1='0' and rx0='0' and Rx='0') then
-                    if rstate=0 and Rx='0' and rx1='0' and rx0='0' then
+                rx1<=rx_sync; rx0<=rx1;
+                if rcounter=speed or (rstate=0 and rx1='0' and rx0='0' and rx_sync='0') then
+                    if rstate=0 and rx_sync='0' and rx1='0' and rx0='0' then
                         rcounter<=to_integer(unsigned(speed))/2;
                         rstate<=1;
                     elsif rstate=1 then
                         rstate<=rstate+1;
                         rcounter<=1;
                     elsif rstate>0 and rstate<10 then
-                        inb(rstate)<=Rx;
+                        inb(rstate)<=rx_sync;
                         rcounter<=1;
                         rstate<=rstate+1;
                     elsif rstate=10 then

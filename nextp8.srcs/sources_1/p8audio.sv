@@ -199,11 +199,18 @@ wire [3:0] voice_pass_done = voice_pass_done_sys_q;
 (* ASYNC_REG = "TRUE" *) reg [3:0] voice_looping_sys_d;               // mclk: CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg [3:0] voice_looping_sys_q;               // mclk: CDC stage 2 (stable)
 
+// Multi-bit status values: 2-flop synchronizer, then accept a value only once it
+// has been seen on two consecutive cycles. The source changes far more slowly
+// than mclk, so a sample torn across bits during a change is never seen twice.
 (* ASYNC_REG = "TRUE" *) reg [5:0] v_stat_sfx_index_sys_d [0:3];      // mclk: CDC stage 1
-(* ASYNC_REG = "TRUE" *) reg [5:0] v_stat_sfx_index [0:3];            // mclk: CDC stage 2 (stable)
+(* ASYNC_REG = "TRUE" *) reg [5:0] v_stat_sfx_index_sys_q [0:3];      // mclk: CDC stage 2
+reg [5:0] v_stat_sfx_index_sys_prev [0:3];                            // mclk: previous stage 2
+reg [5:0] v_stat_sfx_index [0:3];                                     // mclk: stable value
 
 (* ASYNC_REG = "TRUE" *) reg [5:0] v_stat_note_index_sys_d [0:3];     // mclk: CDC stage 1
-(* ASYNC_REG = "TRUE" *) reg [5:0] v_stat_note_index [0:3];           // mclk: CDC stage 2 (stable)
+(* ASYNC_REG = "TRUE" *) reg [5:0] v_stat_note_index_sys_q [0:3];     // mclk: CDC stage 2
+reg [5:0] v_stat_note_index_sys_prev [0:3];                           // mclk: previous stage 2
+reg [5:0] v_stat_note_index [0:3];                                    // mclk: stable value
 
 // Loop variable for CDC synchronizer
 integer k;
@@ -220,8 +227,12 @@ always @(posedge mclk) begin
         voice_looping_sys_q <= 4'b0000;
         for (k=0; k<NUM_VOICES; k=k+1) begin
             v_stat_sfx_index_sys_d[k] <= 6'd0;
+            v_stat_sfx_index_sys_q[k] <= 6'd0;
+            v_stat_sfx_index_sys_prev[k] <= 6'd0;
             v_stat_sfx_index[k] <= 6'd0;
             v_stat_note_index_sys_d[k] <= 6'd0;
+            v_stat_note_index_sys_q[k] <= 6'd0;
+            v_stat_note_index_sys_prev[k] <= 6'd0;
             v_stat_note_index[k] <= 6'd0;
         end
     end else begin
@@ -235,9 +246,15 @@ always @(posedge mclk) begin
         voice_looping_sys_q <= voice_looping_sys_d;
         for (k=0; k<NUM_VOICES; k=k+1) begin
             v_stat_sfx_index_sys_d[k] <= v_stat_sfx_index_pcm[k];
-            v_stat_sfx_index[k] <= v_stat_sfx_index_sys_d[k];
+            v_stat_sfx_index_sys_q[k] <= v_stat_sfx_index_sys_d[k];
+            v_stat_sfx_index_sys_prev[k] <= v_stat_sfx_index_sys_q[k];
+            if (v_stat_sfx_index_sys_q[k] == v_stat_sfx_index_sys_prev[k])
+                v_stat_sfx_index[k] <= v_stat_sfx_index_sys_q[k];
             v_stat_note_index_sys_d[k] <= v_stat_note_index_pcm[k];
-            v_stat_note_index[k] <= v_stat_note_index_sys_d[k];
+            v_stat_note_index_sys_q[k] <= v_stat_note_index_sys_d[k];
+            v_stat_note_index_sys_prev[k] <= v_stat_note_index_sys_q[k];
+            if (v_stat_note_index_sys_q[k] == v_stat_note_index_sys_prev[k])
+                v_stat_note_index[k] <= v_stat_note_index_sys_q[k];
         end
     end
 end
@@ -307,29 +324,47 @@ wire music_fade_out = (music_fade_ctr_out != 16'd0);
 // CDC: Synchronize music fade parameters from mclk to clk_pcm domain
 reg [15:0] music_fade_ctr_in_pcm;     // clk_pcm: Fade-in counter (managed in clk_pcm)
 reg [15:0] music_fade_ctr_out_pcm;    // clk_pcm: Fade-out counter (managed in clk_pcm)
+// These are multi-bit values, so after the 2-flop synchronizer a value is only
+// used once it has been seen on two consecutive clk_pcm cycles (they change only
+// on music start/stop, so a sample torn across bits is never seen twice).
 (* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_len_pcm_d;      // clk_pcm: CDC stage 1
-(* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_len_pcm;        // clk_pcm: CDC stage 2 (stable)
+(* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_len_pcm_q;      // clk_pcm: CDC stage 2
+reg [15:0] music_fade_len_pcm_prev;                            // clk_pcm: previous stage 2
+reg [15:0] music_fade_len_pcm;                                 // clk_pcm: stable value
 
 // Synchronize fade counter initialization from mclk
 (* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_ctr_in_init_d;  // clk_pcm: CDC stage 1 for initialization
 (* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_ctr_in_init;    // clk_pcm: CDC stage 2 for initialization
 (* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_ctr_out_init_d; // clk_pcm: CDC stage 1 for initialization
 (* ASYNC_REG = "TRUE" *) reg [15:0] music_fade_ctr_out_init;   // clk_pcm: CDC stage 2 for initialization
-reg [15:0] music_fade_ctr_in_init_prev;   // clk_pcm: Previous value for edge detection
-reg [15:0] music_fade_ctr_out_init_prev;  // clk_pcm: Previous value for edge detection
+reg [15:0] music_fade_ctr_in_init_q2;     // clk_pcm: previous stage 2 (stability check)
+reg [15:0] music_fade_ctr_out_init_q2;    // clk_pcm: previous stage 2 (stability check)
+reg [15:0] music_fade_ctr_in_init_prev;   // clk_pcm: last stable value (edge detection)
+reg [15:0] music_fade_ctr_out_init_prev;  // clk_pcm: last stable value (edge detection)
+wire music_fade_ctr_in_init_stable  = (music_fade_ctr_in_init  == music_fade_ctr_in_init_q2);
+wire music_fade_ctr_out_init_stable = (music_fade_ctr_out_init == music_fade_ctr_out_init_q2);
+
+// Global run enable (mclk -> clk_pcm)
+(* ASYNC_REG = "TRUE" *) reg run_pcm_d, run_pcm_q;
 
 always @(posedge clk_pcm) begin
     if (!resetn_pcm) begin
         music_fade_ctr_in_pcm    <= 16'd0;
         music_fade_ctr_out_pcm   <= 16'd0;
         music_fade_len_pcm_d     <= 16'd0;
+        music_fade_len_pcm_q     <= 16'd0;
+        music_fade_len_pcm_prev  <= 16'd0;
         music_fade_len_pcm       <= 16'd0;
         music_fade_ctr_in_init_d <= 16'd0;
         music_fade_ctr_in_init   <= 16'd0;
+        music_fade_ctr_in_init_q2 <= 16'd0;
         music_fade_ctr_out_init_d <= 16'd0;
         music_fade_ctr_out_init  <= 16'd0;
+        music_fade_ctr_out_init_q2 <= 16'd0;
         music_fade_ctr_in_init_prev <= 16'd0;
         music_fade_ctr_out_init_prev <= 16'd0;
+        run_pcm_d <= 1'b0;
+        run_pcm_q <= 1'b0;
         note_tick_toggle_pcm <= 1'b0;
         music_stop_toggle_pcm <= 1'b0;
         note_tick_counter <= 8'd0;
@@ -339,16 +374,25 @@ always @(posedge clk_pcm) begin
         music_fade_ctr_in_init    <= music_fade_ctr_in_init_d;
         music_fade_ctr_out_init_d <= music_fade_ctr_out;
         music_fade_ctr_out_init   <= music_fade_ctr_out_init_d;
+        music_fade_ctr_in_init_q2  <= music_fade_ctr_in_init;
+        music_fade_ctr_out_init_q2 <= music_fade_ctr_out_init;
         music_fade_len_pcm_d      <= music_fade_len;
-        music_fade_len_pcm        <= music_fade_len_pcm_d;
+        music_fade_len_pcm_q      <= music_fade_len_pcm_d;
+        music_fade_len_pcm_prev   <= music_fade_len_pcm_q;
+        if (music_fade_len_pcm_q == music_fade_len_pcm_prev)
+            music_fade_len_pcm    <= music_fade_len_pcm_q;
+        run_pcm_d <= reg_ctrl[0];
+        run_pcm_q <= run_pcm_d;
 
         // Load new fade values when source changes (edge detection)
-        if (music_fade_ctr_in_init != music_fade_ctr_in_init_prev && music_fade_ctr_in_init != 16'd0) begin
+        if (music_fade_ctr_in_init_stable && music_fade_ctr_in_init != music_fade_ctr_in_init_prev &&
+            music_fade_ctr_in_init != 16'd0) begin
             music_fade_ctr_in_pcm <= music_fade_ctr_in_init;
         end else if (music_fade_ctr_in_pcm != 16'd0) begin
             music_fade_ctr_in_pcm <= music_fade_ctr_in_pcm - 16'd1;
         end
-        if (music_fade_ctr_out_init != music_fade_ctr_out_init_prev && music_fade_ctr_out_init != 16'd0) begin
+        if (music_fade_ctr_out_init_stable && music_fade_ctr_out_init != music_fade_ctr_out_init_prev &&
+            music_fade_ctr_out_init != 16'd0) begin
             music_fade_ctr_out_pcm <= music_fade_ctr_out_init;
         end else if (music_fade_ctr_out_pcm != 16'd0) begin
             music_fade_ctr_out_pcm <= music_fade_ctr_out_pcm - 16'd1;
@@ -358,8 +402,10 @@ always @(posedge clk_pcm) begin
                 music_stop_toggle_pcm <= ~music_stop_toggle_pcm;
             end
         end
-        music_fade_ctr_in_init_prev <= music_fade_ctr_in_init;
-        music_fade_ctr_out_init_prev <= music_fade_ctr_out_init;
+        if (music_fade_ctr_in_init_stable)
+            music_fade_ctr_in_init_prev <= music_fade_ctr_in_init;
+        if (music_fade_ctr_out_init_stable)
+            music_fade_ctr_out_init_prev <= music_fade_ctr_out_init;
 
         // Note tick generation
         if (note_tick_counter >= 8'd182) begin  // NOTE_TICK_DIV - 1 = 183 - 1 = 182
@@ -391,7 +437,7 @@ localparam signed [PCM_WID+1:0] MIX_SAT_MAX = (1 << (PCM_WID-1)) - 1;
 localparam signed [PCM_WID+1:0] MIX_SAT_MIN = -(1 << (PCM_WID-1));
 
 always @(posedge clk_pcm) begin
-    if (!resetn_pcm || !reg_ctrl[0]) begin
+    if (!resetn_pcm || !run_pcm_q) begin
         pcm_out<=0;
     end else begin
         // Mix 4 voices: sign-extend each by 2 bits for headroom
@@ -455,6 +501,7 @@ wire       stat_music_playing = (music_state != MUSIC_IDLE);
 // CDC: note_tick toggle synchronizer from clk_pcm to mclk
 (* ASYNC_REG = "TRUE" *) reg note_tick_toggle_sys_d;               // mclk: CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg note_tick_toggle_sys_q;               // mclk: CDC stage 2
+reg note_tick_toggle_sys_prev;                                     // mclk: Edge detect
 
 // CDC: music stop request from clk_pcm to mclk
 (* ASYNC_REG = "TRUE" *) reg music_stop_toggle_sys_d;              // mclk: CDC stage 1
@@ -556,6 +603,7 @@ always @(posedge mclk) begin
         // Note tick counter resets
         note_tick_toggle_sys_d <= 1'b0;
         note_tick_toggle_sys_q <= 1'b0;
+        note_tick_toggle_sys_prev <= 1'b0;
         // Music stop request resets
         music_stop_toggle_sys_d <= 1'b0;
         music_stop_toggle_sys_q <= 1'b0;
@@ -786,7 +834,7 @@ always @(posedge mclk) begin
                     music_state <= MUSIC_ADVANCE;
                 end else begin
                     // Note tick counter: only advance while playing and not transitioning to ADVANCE
-                    if (note_tick_toggle_sys_q != note_tick_toggle_sys_d) begin
+                    if (note_tick_toggle_sys_q != note_tick_toggle_sys_prev) begin
                         stat_music_tick_count <= stat_music_tick_count + 1;
                     end
                 end
@@ -857,6 +905,7 @@ always @(posedge mclk) begin
         // Note tick CDC synchronizer from clk_pcm to mclk
         note_tick_toggle_sys_d <= note_tick_toggle_pcm;
         note_tick_toggle_sys_q <= note_tick_toggle_sys_d;
+        note_tick_toggle_sys_prev <= note_tick_toggle_sys_q;
 
         // Music stop request - detect edge from clk_pcm domain
         music_stop_toggle_sys_d <= music_stop_toggle_pcm;

@@ -521,8 +521,13 @@ reg da_mono;  // mclk domain (written by CPU)
 (* ASYNC_REG = "TRUE" *) reg da_start_65_d, da_start_65_q;  // clk65 domain
 (* ASYNC_REG = "TRUE" *) reg da_mono_65_d, da_mono_65_q;  // clk65 domain
 
-// CDC synchronizer for da_address status readback (clk65 -> mclk)
+// CDC synchronizer for da_address status readback (clk65 -> mclk). da_address is a
+// counter, so a sample taken while it increments can mix old and new bits. It changes
+// at most once per audio sample (thousands of mclk cycles), so a value is accepted only
+// once it has been seen on two consecutive mclk cycles; a torn sample never repeats.
 (* ASYNC_REG = "TRUE" *) reg [12:0] da_address_mclk_d, da_address_mclk_q;  // mclk domain
+reg [12:0] da_address_mclk_prev;    // mclk domain: previous stage 2
+reg [12:0] da_address_mclk;         // mclk domain: stable value
 
 // Volume control register (mclk -> clk65 CDC)
 reg [7:0] volume_control;  // mclk domain (written by CPU), default 0x80
@@ -1055,14 +1060,17 @@ always @(posedge mclk or posedge reset) begin
     end
 end
 
-// Video RAM data synchronizer (RAM clk_video domain -> p8video clk_video domain)
-// The RAM has synchronous outputs with 1-cycle latency, so we register the data
-// to provide stable input to p8video's DDR timing logic
-(* ASYNC_REG = "TRUE" *) reg [15:0] vdout2_main_d, vdout2_main_q;
-(* ASYNC_REG = "TRUE" *) reg [15:0] vdout2_overlay_d, vdout2_overlay_q;
+// Reset synchronizer outputs for the clk_video domain (logic further below)
+(* ASYNC_REG = "TRUE" *) reg reset_video_d = 1'b1, reset_video_q = 1'b1;
+
+// Video RAM read pipeline (clk_video domain). VRAM port B is clocked by clk_video,
+// so this is not a clock domain crossing: the two registers make up the
+// 3-cycle address-to-data latency p8video expects (VRAM_PIPELINE_LATENCY_PIXELS).
+reg [15:0] vdout2_main_d, vdout2_main_q;
+reg [15:0] vdout2_overlay_d, vdout2_overlay_q;
 
 always @(posedge clk_video) begin
-    if (reset) begin
+    if (reset_video_q) begin
         vdout2_main_d <= 16'd0;
         vdout2_overlay_d <= 16'd0;
         vdout2_main_q <= 16'd0;
@@ -1299,7 +1307,6 @@ always @(posedge joy_clock or posedge reset) begin
 end
 
 // Reset synchronizer for clk_video domain (async reset from clk11)
-(* ASYNC_REG = "TRUE" *) reg reset_video_d = 1'b1, reset_video_q = 1'b1;
 always @(posedge clk_video or posedge reset) begin
     if (reset) begin
         reset_video_d <= 1'b1;
@@ -1316,7 +1323,7 @@ end
 (* ASYNC_REG = "TRUE" *) reg vfrontreq_video_d, vfrontreq_video_q;
 
 always @(posedge clk_video) begin
-    if (reset) begin
+    if (reset_video_q) begin
         vfrontreq_video_d <= 1'b0;
         vfrontreq_video_q <= 1'b0;
     end else begin
@@ -1794,8 +1801,10 @@ always @(posedge mclk)
 begin
     if (reset_mclk_q) begin
         // Reset CDC synchronizers
-        da_address_mclk_d <= 16'd0;
-        da_address_mclk_q <= 16'd0;
+        da_address_mclk_d <= 13'd0;
+        da_address_mclk_q <= 13'd0;
+        da_address_mclk_prev <= 13'd0;
+        da_address_mclk <= 13'd0;
         kbd_matrix_d <= 256'd0;
         kbd_matrix_q <= 256'd0;
         kbd_matrix_q_prev <= 256'd0;
@@ -1849,6 +1858,9 @@ begin
     end else begin
         da_address_mclk_d <= da_address;
         da_address_mclk_q <= da_address_mclk_d;
+        da_address_mclk_prev <= da_address_mclk_q;
+        if (da_address_mclk_q == da_address_mclk_prev)
+            da_address_mclk <= da_address_mclk_q;
         kbd_matrix_d <= kbd_matrix;
         kbd_matrix_q <= kbd_matrix_d;
         kbd_matrix_q_prev <= kbd_matrix_q;
@@ -1983,7 +1995,7 @@ begin
                 utimer_last_slice <= 2'd3;
             end
             //------------- digital audio -----------------------------
-            if (cpu_addr[7:1]==ADDR_DA_CONTROL[7:1] && cpu_rd) memio_out <= {3'd0,da_address_mclk_q};
+            if (cpu_addr[7:1]==ADDR_DA_CONTROL[7:1] && cpu_rd) memio_out <= {3'd0,da_address_mclk};
             //------------- debug registers ------------------------------
             if (cpu_addr[7:1]==ADDR_DEBUG_REG_HI[7:1] && cpu_rd) memio_out <= debug_reg[31:16];
             if (cpu_addr[7:1]==ADDR_DEBUG_REG_LO[7:1] && cpu_rd) memio_out <= debug_reg[15:0];
