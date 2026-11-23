@@ -275,6 +275,18 @@ always @(posedge clk_sys) begin
     end
 end
 
+// Reset type CDC synchronizer (clk_sys -> mclk). reset_type_sys only changes while
+// the system is in reset, so it is stable by the time the CPU can read it.
+always @(posedge mclk) begin
+    if (reset_mclk_q) begin
+        reset_type_mclk_d <= RESET_TYPE_POWER_ON;
+        reset_type_mclk_q <= RESET_TYPE_POWER_ON;
+    end else begin
+        reset_type_mclk_d <= reset_type_sys;
+        reset_type_mclk_q <= reset_type_mclk_d;
+    end
+end
+
 // -------------------------------------- reset ------------------------------------
 // Button debounce logic: require button to be stable for ~12ms at 11MHz (2^17 cycles)
 parameter DEBOUNCE_CNT = 17'd131071;  // ~11.9ms at 11MHz
