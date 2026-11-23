@@ -2064,7 +2064,7 @@ begin
             if (cpu_addr[7:1]==ADDR_JOYSTICK0[7:1] && cpu_rd) memio_out <= {js0_q, js0_q};
             if (cpu_addr[7:1]==ADDR_JOYSTICK1[7:1] && cpu_rd) memio_out <= {js1_q, js1_q};
             //------------- latching joystick (btnp) -------------
-            if (cpu_addr[7:1]==ADDR_JOYSTICK0_LATCHED[7:1] && cpu_rd) memio_out <= {js0_latched, js1_latched};
+            if (cpu_addr[7:1]==ADDR_JOYSTICK0_LATCHED[7:1] && cpu_rd) memio_out <= {js0_latched, js0_latched};
             if (cpu_addr[7:1]==ADDR_JOYSTICK1_LATCHED[7:1] && cpu_rd) memio_out <= {js1_latched, js1_latched};
             //------------- mouse (16-bit accumulators) ----------
             if (cpu_addr[7:1]==ADDR_MOUSE_X[7:1] && cpu_rd) memio_out <= mouse_x_q;
