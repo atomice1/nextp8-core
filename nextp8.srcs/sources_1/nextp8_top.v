@@ -302,19 +302,43 @@ always @(posedge clk_sys) begin
     end
 end
 
+// -------------------------------- hard reset ---------------------------------
+// The reset button performs a hard reset: the FPGA is reconfigured from flash
+// via ICAPE2 (IPROG), booting the ZX Next core at position 1 (as zxnext_top
+// does for a hard reset). While the button is held the whole design is held in
+// reset; when it is released reconfiguration starts and the design is kept in
+// reset (all except flashboot_256) until the FPGA reconfigures.
+reg btn_reset_n_stable_prev = 1'b1;
+reg flashboot_start = 1'b0;
+
+always @(posedge clk_sys) begin
+    btn_reset_n_stable_prev <= btn_reset_n_stable;
+    if (!flashboot_start && btn_reset_n_stable && !btn_reset_n_stable_prev)
+        flashboot_start <= 1'b1;
+end
+
+flashboot_256 fpga_config (
+    .i_CLK    (clk_sys),            // ICAPE2 clock must be < 20 MHz
+    .i_reset  (!pll_locked_q),
+    .i_start  (flashboot_start),
+    .i_coreid (4'd1)                // ZX Next core at position 1
+);
+
 // Reset generation logic
 //parameter RESET_CNT = 15'h7FFE;
 parameter RESET_CNT = 15'h7f;
 reg [14:0] reset_cnt = RESET_CNT;
 
 always @(posedge clk_sys) begin
-    if (reset_request_edge || power_on_flag) begin
+    if (!btn_reset_n_stable || flashboot_start || reset_request_edge || power_on_flag) begin
         reset_cnt <= RESET_CNT;
         reset_reg <= 1'b1;
 
         if (power_on_flag) begin
             reset_type_sys <= RESET_TYPE_POWER_ON;
             power_on_flag <= 1'b0;
+        end else if (!btn_reset_n_stable) begin
+            reset_type_sys <= RESET_TYPE_BUTTON;
         end else if (reset_request_edge) begin
             reset_type_sys <= RESET_TYPE_SW;
         end
@@ -330,30 +354,6 @@ always @(posedge clk_sys) begin
 end
 
 wire reset = reset_reg;
-
-// -------------------------------- hard reset ---------------------------------
-// The reset button performs a hard reset: the FPGA is reconfigured from flash
-// via ICAPE2 (IPROG), booting the ZX Next core at position 1 (as zxnext_top
-// does for a hard reset). While the button is held the display is blanked;
-// reconfiguration starts when the button is released.
-reg btn_reset_n_stable_prev = 1'b1;
-reg flashboot_start = 1'b0;
-
-always @(posedge clk_sys) begin
-    btn_reset_n_stable_prev <= btn_reset_n_stable;
-    if (!flashboot_start && btn_reset_n_stable && !btn_reset_n_stable_prev)
-        flashboot_start <= 1'b1;
-end
-
-// Blank the display from button press until reconfiguration takes effect
-wire hard_reset_blank = !btn_reset_n_stable || flashboot_start;
-
-flashboot_256 fpga_config (
-    .i_CLK    (clk_sys),            // ICAPE2 clock must be < 20 MHz
-    .i_reset  (!pll_locked_q),
-    .i_start  (flashboot_start),
-    .i_coreid (4'd1)                // ZX Next core at position 1
-);
 
 // Post code priority: system status overrides CPU value when active
 wire [5:0] post_code;
@@ -2219,16 +2219,9 @@ wire [15:0] pcm_audio_L,pcm_audio_R;  // clk65 domain
 (* ASYNC_REG = "TRUE" *) reg iblank_d, iblank_q;  // clk65 domain
 (* ASYNC_REG = "TRUE" *) reg video_hs_d, video_hs_q;  // clk65 domain
 (* ASYNC_REG = "TRUE" *) reg video_vs_d, video_vs_q;  // clk65 domain
-(* ASYNC_REG = "TRUE" *) reg hard_reset_blank_65_d = 1'b0, hard_reset_blank_65_q = 1'b0;  // clk65 domain
 
 // P8 audio PCM synchronizer (clk_pcm -> clk65)
 (* ASYNC_REG = "TRUE" *) reg signed [P8_PCM_WID-1:0] p8audio_pcm_out_65_d, p8audio_pcm_out_65_q;  // clk65 domain
-
-// Hard reset display blank (clk_sys -> clk65)
-always @(posedge clk65) begin
-    hard_reset_blank_65_d <= hard_reset_blank;
-    hard_reset_blank_65_q <= hard_reset_blank_65_d;
-end
 
 always @(posedge clk65) begin
     // Video signals (clk_video -> clk65)
@@ -2249,11 +2242,11 @@ always @(posedge clk65) begin
         p8audio_pcm_out_65_q <= {(P8_PCM_WID){1'b0}};
     end else begin
         video_r_d <= video_r;
-        video_r_q <= hard_reset_blank_65_q ? 8'd0 : video_r_d;
+        video_r_q <= video_r_d;
         video_g_d <= video_g;
-        video_g_q <= hard_reset_blank_65_q ? 8'd0 : video_g_d;
+        video_g_q <= video_g_d;
         video_b_d <= video_b;
-        video_b_q <= hard_reset_blank_65_q ? 8'd0 : video_b_d;
+        video_b_q <= video_b_d;
         iblank_d <= iblank;
         iblank_q <= iblank_d;
         video_hs_d <= video_hs;
