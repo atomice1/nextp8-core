@@ -1239,10 +1239,11 @@ assign cpu_ipl = { 1'b1, !vsync_irq, 1'b1 };
 // -------------------------------------------------------------------------
 // ---------------------- Audio Subsystem Clocks ----------------------------
 // -------------------------------------------------------------------------
-// Generate 176.4 kHz (clk_pcm_8x) from 11 MHz using fractional-N divider
+// Generate 176.4 kHz (clk_pcm_8x) from clk_sys (50 MHz * 26 / 118 = 11.0169491525 MHz)
+// using a fractional-N divider
 // For a toggled clock: need 2x target frequency for toggle rate
-// Required toggle rate: 352,800 / 11,000,000 = 0.0322043076923077
-// Phase increment: 0.0322043076923077 × 2^32 = 138,316,448
+// Required toggle rate: 352,800 / 11,016,949.15 = 0.0320234
+// Phase increment: 0.0320234 × 2^32 = 137,539,390
 
 reg [31:0] clk_pcm_8x_phase;
 reg clk_pcm_8x_pulse;
@@ -1257,7 +1258,7 @@ begin
     end else begin
         // Add fractional increment, pulse on overflow
         // Toggle rate = 2x desired clock frequency (352.8 kHz for 176.4 kHz clock)
-        {clk_pcm_8x_pulse, clk_pcm_8x_phase} <= {1'b0, clk_pcm_8x_phase} + 33'd138316448;
+        {clk_pcm_8x_pulse, clk_pcm_8x_phase} <= {1'b0, clk_pcm_8x_phase} + 33'd137539390;
 
         // Toggle clk_pcm_8x_div to create proper 50% duty cycle clock
         if (clk_pcm_8x_pulse) begin
