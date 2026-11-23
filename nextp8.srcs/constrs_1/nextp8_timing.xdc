@@ -1,184 +1,60 @@
 ## ============================================================================
-## nextp8 Timing Constraints
+## nextp8 timing constraints
 ## ============================================================================
-## Clock Architecture:
-##   PLL1 (pll):        50 MHz input
-##                      ├─ clk_out1 (clk_sys):    11 MHz      (system bus)
-##                      ├─ clk_out2 (clk325):     325 MHz     (PLL2 input)
-##                      └─ clk_out3 (mclk):       40.625 MHz  (CPU/memory)
+## The 50 MHz input clock (clock_50_i) is created by the clocking-wizard IP XDC,
+## and Vivado derives every PLL output from it:
 ##
-##   PLL2 (pll_hdmi):   325 MHz input from PLL1 (clk325), VCO = 975 MHz
-##                      ├─ clk_out1 (clk65):      65.0 MHz    (VGA/HDMI pixel clock, VCO/15)
-##                      ├─ clk_out2 (clk_tmds):   325.0 MHz   (HDMI serializer clock, VCO/3, exactly 5× clk65)
-##                      └─ clk_out3 (clk_video):  32.5 MHz    (video timing clock, VCO/30, exactly clk65/2)
-##   All PLL1/PLL2 clocks are derived automatically by Vivado from the clocking IP.
-##   PLL2's outputs are synchronous to each other (same MMCM, phase 0).
+##   PLL1 (pll), VCO = 50 MHz * 26 = 1300 MHz
+##     clk_out1  clk_sys   VCO/118 = 11.017 MHz
+##     clk_out2  clk325    VCO/4   = 325 MHz     (only drives PLL2 CLKIN)
+##     clk_out3  mclk      VCO/59  = 22.034 MHz  (exactly 2 x clk_sys, phase 0)
+##   PLL2 (pl2), VCO = clk325 * 3 = 975 MHz
+##     clk_out1  clk65     VCO/15  = 65 MHz      (pixel / audio DAC clock)
+##     clk_out2  clk_tmds  VCO/3   = 325 MHz     (exactly 5 x clk65)
+##     clk_out3  clk_video VCO/30  = 32.5 MHz    (exactly clk65 / 2)
 ##
-##   Generated Clocks:
-##                      ├─ clk_pcm_8x:  354.8 kHz (audio 8× sample rate)
-##                      ├─ clk_pcm:     44.35 kHz (audio sample rate)
-##                      └─ joy_clock:   ~168 Hz   (joystick scanning)
-##
-## Clock Domain Strategy:
-##   - PLL1 outputs are related but treated as separate domains (CDC used)
-##   - PLL2 outputs are related but treated as separate domains (CDC used)
-##   - PLL1 ↔ PLL2 crossings have no phase relationship (different PLLs)
-##   - Audio clocks (clk_pcm*) are fractional dividers, fully async
-##   - All clock crossings use proper CDC synchronizers in RTL
+## Fabric-divided clocks (toggle register -> BUFG). Every edge comes from a
+## clk_sys edge, so these are synchronous to clk_sys and mclk.
 ## ============================================================================
 
-## Generated clocks for audio system
-## clk_pcm_8x: 11 MHz / 31 = 354.839 kHz (16× audio sample rate)
-## clk_pcm: 354.839 kHz / 8 = 44.355 kHz (2× audio sample rate)
+## clk_pcm_8x: fractional-N toggle, 138316448 / 2^32 x clk_sys toggles per
+## clk_sys cycle (~177.4 kHz). Each half period is 31 or 32 clk_sys cycles; the
+## shorter one is used.
 create_generated_clock -name clk_pcm_8x \
-    -source [get_pins nextp8_inst/pll/clk_out1] \
-    -divide_by 31 \
-    [get_pins nextp8_inst/BUFG_clk_pcm_8x/O]
+    -source [get_pins nextp8_inst/clk_pcm_8x_div_reg/C] -divide_by 62 \
+    [get_pins nextp8_inst/clk_pcm_8x_div_reg/Q]
 
+## clk_pcm: toggles every 4 clk_pcm_8x cycles (clk_pcm_8x / 8, ~22.2 kHz)
 create_generated_clock -name clk_pcm \
-    -source [get_pins nextp8_inst/BUFG_clk_pcm_8x/O] \
-    -divide_by 8 \
-    [get_pins nextp8_inst/BUFG_clk_pcm/O]
+    -source [get_pins nextp8_inst/clk_pcm_div_reg/C] -divide_by 8 \
+    [get_pins nextp8_inst/clk_pcm_div_reg/Q]
 
-
-## Joystick clock: very slow clock for joystick scanning (~168 Hz from 11 MHz)
+## joy_clock: toggles every 65536 clk_sys cycles (clk_sys / 131072, ~84 Hz)
 create_generated_clock -name joy_clock \
-    -source [get_pins nextp8_inst/BUFG_joy_clock/I] \
-    -divide_by 65536 \
-    -add -master_clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] \
-    [get_pins nextp8_inst/BUFG_joy_clock/O]
+    -source [get_pins nextp8_inst/joy_clk_toggle_reg/C] -divide_by 131072 \
+    [get_pins nextp8_inst/joy_clk_toggle_reg/Q]
 
+## ----------------------------------------------------------------------------
+## Clock domain crossings
+## ----------------------------------------------------------------------------
+## Synchronous (timed normally):
+##   clk_sys <-> mclk          exact 1:2, same PLL, phase 0
+##   clk65 / clk_tmds / clk_video  exact 2:10:1, same PLL, phase 0
+## Asynchronous (crossings go through synchronizers in RTL):
+##   PLL1 <-> PLL2             related on paper (PLL2 is fed from PLL1), but the periods have
+##                             no usable common edge (mclk/clk_video edges can be 0.77 ns apart)
+##   clk_pcm_8x / clk_pcm      edge-aligned with clk_sys, but the fabric divider + BUFG adds
+##                             ~5 ns of insertion delay, so the RTL treats them as asynchronous
+##   joy_clock                 period too long for Vivado to expand against other clocks
+set_clock_groups -asynchronous \
+    -group [get_clocks -of_objects [get_pins {nextp8_inst/pll/clk_out1 nextp8_inst/pll/clk_out3}]] \
+    -group [get_clocks {clk_pcm_8x clk_pcm}] \
+    -group [get_clocks joy_clock] \
+    -group [get_clocks -include_generated_clocks -of_objects [get_pins {nextp8_inst/pl2/clk_out1 nextp8_inst/pl2/clk_out2 nextp8_inst/pl2/clk_out3}]]
 
-## Audio clocks are asynchronous to all other clocks
-## They derive from fractional divider, not phase-locked to main PLLs
-set clk_pcm_8x_clocks [get_clocks -quiet clk_pcm_8x]
-set clk_pcm_clocks [get_clocks -quiet clk_pcm]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
-    -group [get_clocks joy_clock]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_8x_clocks \
-    -group [get_clocks clock_50_i]
-
-## clk_pcm also asynchronous to other domains
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]]
-
-set_clock_groups -asynchronous -quiet \
-    -group $clk_pcm_clocks \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
-
-## PLL1 clocks: clk_sys (clk_out1) and mclk (clk_out3) are asynchronous
-## They have CDC synchronizers in the design, so treat as async domains
-set_clock_groups -asynchronous -quiet \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] \
-    -group [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
-
-## Reset counter outputs drive many domains - false path to avoid over-constraining
-set_false_path -from [get_pins {nextp8_inst/reset_cnt_reg[*]/C}]
-
-## Reset synchronizers for different clock domains (async reset paths)
-set_false_path -from [get_pins nextp8_inst/reset_reg_reg*/C] -to [get_pins {nextp8_inst/reset65_d_reg/PRE nextp8_inst/reset65_q_reg/PRE}]
-
-## CDC paths from clk_sys (11 MHz) to mclk (40.625 MHz) with ASYNC_REG synchronizers
-## These are properly synchronized with 2-stage synchronizers
-## Set max delay to 1 destination clock period (24.615ns for 40.625 MHz mclk)
-set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] \
-              -to [get_pins {nextp8_inst/qlsd_data_d_reg[*]/D nextp8_inst/ql_sd_ready_d_reg/D \
-                             nextp8_inst/ql_sd_cs0_n_o_d_reg/D nextp8_inst/ql_sd_cs1_n_o_d_reg/D \
-                             nextp8_inst/i2c_din_d_reg[*]/D \
-                             nextp8_inst/esp_dout_d_reg[*]/D \
-                             nextp8_inst/uart_dout_d_reg[*]/D \
-                             nextp8_inst/da_start_sys_d_reg/D}] \
-              -datapath_only 24.6
-
-## CDC paths from mclk (40.625 MHz) to clk_sys (11 MHz) with ASYNC_REG synchronizers
-## SD card, I2C, UART paths from mclk to clk_sys (all 2-stage synchronizers)
-## Set max delay to 1 destination clock period (91.282ns for 11 MHz clk_sys)
-set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]] \
-              -to [get_pins {nextp8_inst/qlsd_din_d_reg[*]/D nextp8_inst/qlsd_div_d_reg[*]/D nextp8_inst/ql_sd_w_d_reg/D \
-                             nextp8_inst/i2c_dout_d_reg[*]/D nextp8_inst/i2c_rw_d_reg/D nextp8_inst/i2c_ena_d_reg/D \
-                             nextp8_inst/esp_din_d_reg[*]/D nextp8_inst/esp_div_d_reg[*]/D nextp8_inst/esp_r_d_reg/D nextp8_inst/esp_w_d_reg/D \
-                             nextp8_inst/uart_din_d_reg[*]/D nextp8_inst/uart_div_d_reg[*]/D nextp8_inst/uart_r_d_reg/D nextp8_inst/uart_w_d_reg/D}] \
-              -datapath_only 91.3
-
-## Video palette CDC: Direct transfer with ASYNC_REG synchronizers
-## Palette data is quasi-static (only changes on palette writes from CPU)
-## Use max_delay to allow ample time for clock domain crossing
-## Max delay = 1 video clock period (~31ns at 32 MHz video clock)
-set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] \
-              -to [get_pins {nextp8_inst/p8video/palette0_video_reg[*]/D}] \
-              -datapath_only 31.0
-set_max_delay -from [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] \
-              -to [get_pins {nextp8_inst/p8video/palette1_video_reg[*]/D}] \
-              -datapath_only 31.0
-
-## VGA frontend request CDC from clk_sys to clk_video  
-set_max_delay -from [get_pins {nextp8_inst/vfrontreq_reg/C}] \
-              -to [get_pins {nextp8_inst/p8video/vfrontreq_q_reg/D}] \
-              -datapath_only 31.0
-
-## VGA frontend acknowledge CDC from clk_video to clk_sys
-set_max_delay -from [get_pins {nextp8_inst/p8video/vfront_reg/C}] \
-              -to [get_pins {nextp8_inst/p8video/vfronto_q_reg/D}] \
-              -datapath_only 33.0
-
-
-## Input/Output Delays
-## These define the board-level timing requirements for external interfaces
-
-## Button inputs are asynchronous - constrained via false_path below, not input_delay
-
-## ESP32 UART (115200 baud, async, on clk_sys 11 MHz)
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 20.0 [get_ports esp_rx_i]
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports esp_rx_i]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 20.0 [get_ports esp_tx_o]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports esp_tx_o]
-
-## SD card SPI interface (on clk_sys 11 MHz)
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 5.0 [get_ports sd_miso_i]
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports sd_miso_i]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 5.0 [get_ports {sd_cs0_n_o sd_cs1_n_o sd_mosi_o sd_sclk_o}]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports {sd_cs0_n_o sd_cs1_n_o sd_mosi_o sd_sclk_o}]
-
-## Audio DAC outputs (PWM-style, on clk65 64.71 MHz, board RC filter)
-## Digital audio moved to clk65 domain for better timing
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]] -max 5.0 [get_ports {audioext_l_o audioext_r_o}]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]] -min 0.0 [get_ports {audioext_l_o audioext_r_o}]
-
-
-## HDMI outputs: each lane (clock lane included) is ODDR (in OLOGIC) -> OBUFDS -> pad, a
-## fixed dedicated path, so the lanes are matched by construction and the sink recovers
-## the data from the TMDS clock lane. There is no meaningful board-level output delay.
-set_false_path -to [get_ports {hdmi_p_o[*] hdmi_n_o[*]}]
-
-## HDMI TMDS serializer: the shift registers in hdmiqout feed the ODDR D1/D2 pins
-## with a new bit pair on every clk_tmds (325 MHz) rising edge, and the ODDR
-## (SAME_EDGE) captures both on the next rising edge, so this is an ordinary
-## single-cycle clk_tmds -> clk_tmds path. No multicycle exception is allowed here.
-
-## Keyboard matrix scanning (on clk_sys 11 MHz)
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 15.0 [get_ports keyb_row_o[*]]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports keyb_row_o[*]]
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 15.0 [get_ports keyb_col_i[*]]
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports keyb_col_i[*]]
-
-## External SRAM interface (IS61WV204816BLL-10) on mclk (clk_out3)
+## ----------------------------------------------------------------------------
+## External SRAM (IS61WV204816BLL-10) on mclk
+## ----------------------------------------------------------------------------
 ## Bus cycles (see nextp8_top.v), T = mclk period, P0 = rising edge that starts the access:
 ##   reads:        2 cycles; OE# low for the 2nd cycle; data captured by the falling-edge
 ##                 sram_rdata register at P0 + 1.5T
@@ -238,133 +114,33 @@ set_input_delay -clock $sram_clk -min 0.0 $sram_data
 set_multicycle_path -setup 2 -to [get_cells {nextp8_inst/sram_rdata_reg[*]}]
 set_multicycle_path -hold  1 -to [get_cells {nextp8_inst/sram_rdata_reg[*]}]
 
-## I2C bus for RTC (on clk_sys 11 MHz, slow protocol, relaxed timing)
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 50.0 [get_ports {i2c_scl_io i2c_sda_io}]
-set_input_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports {i2c_scl_io i2c_sda_io}]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 50.0 [get_ports {i2c_scl_io i2c_sda_io}]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports {i2c_scl_io i2c_sda_io}]
+## ----------------------------------------------------------------------------
+## VGA: ADV7125 video DAC, clocked by vgaclk_o (= clk65 forwarded through the fabric)
+## ----------------------------------------------------------------------------
+## RGB/sync are launched by clk65 registers and captured by the DAC on the rising edge of
+## vgaclk_o. ADV7125 datasheet: data/control setup t6 = 0.2 ns, hold t7 = 1.5 ns.
+create_generated_clock -name vga_clk -source [get_pins nextp8_inst/pl2/clk_out1] -divide_by 1 [get_ports vgaclk_o]
+set_output_delay -clock vga_clk -max  0.2 [get_ports {rgb_r_o[*] rgb_g_o[*] rgb_b_o[*] hsync_o vsync_o}]
+set_output_delay -clock vga_clk -min -1.5 [get_ports {rgb_r_o[*] rgb_g_o[*] rgb_b_o[*] hsync_o vsync_o}]
 
-## Joystick select signal (on joy_clock ~168 Hz, very relaxed timing)
-set_output_delay -clock [get_clocks joy_clock] -max 200.0 [get_ports {joysel_o}]
-set_output_delay -clock [get_clocks joy_clock] -min 0.0 [get_ports {joysel_o}]
+## ----------------------------------------------------------------------------
+## Outputs with no external capture clock
+## ----------------------------------------------------------------------------
+## HDMI: every lane (clock lane included) is ODDR -> OBUFDS -> pad, a fixed dedicated path,
+## so the lanes are matched by construction and the sink recovers data from the TMDS clock.
+## vgaclkn_o clocks the 74ALVC574 for the low colour bits, which nextp8 does not drive.
+## audioext_*: delta-sigma DAC bitstreams into an RC filter.
+set_false_path -to [get_ports {hdmi_p_o[*] hdmi_n_o[*] vgaclkn_o audioext_l_o audioext_r_o}]
 
-## Accelerater I2C (on 50 MHz clock)
-set_input_delay -clock [get_clocks clock_50_i] -max 20.0 [get_ports accel_io[*]]
-set_input_delay -clock [get_clocks clock_50_i] -min 0.0 [get_ports accel_io[*]]
-set_output_delay -clock [get_clocks clock_50_i] -max 20.0 [get_ports accel_io[*]]
-set_output_delay -clock [get_clocks clock_50_i] -min 0.0 [get_ports accel_io[*]]
-
-## VGA outputs (on clk65 64.71 MHz pixel clock)
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]] -max 5.0 [get_ports {rgb_r_o[*] rgb_g_o[*] rgb_b_o[*] hsync_o vsync_o}]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pl2/clk_out1]] -min 0.0 [get_ports {rgb_r_o[*] rgb_g_o[*] rgb_b_o[*] hsync_o vsync_o}]
-
-## VGA DAC clock outputs (direct clock forwarding from clk65)
-set_max_delay -to [get_ports {vgaclk_o vgaclkn_o}] 5.0
-
-## Pi UART output (async serial, on clk_sys)
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -max 20.0 [get_ports pi_uart_tx_o]
-set_output_delay -clock [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]] -min 0.0 [get_ports pi_uart_tx_o]
-
-## Debug/diagnostic outputs (not timing critical)
-set_false_path -to [get_ports {postcode_o[*] joyp7_o}]
-
-## Clock Domain Crossing False Paths
-## These are paths between different PLLs or async clock domains with proper CDC
-
-## PLL2 internal crossing: clk_video (32.5 MHz) ↔ clk65 (65.0 MHz)
-## These are synchronous (same MMCM, exact 1:2 ratio, phase 0), so they are deliberately
-## NOT excluded: Vivado times the video feed (video_r/g/b, iblank, video_hs/vs -> *_d_reg in
-## the clk65 domain) as an ordinary 15.4 ns path. All bits of a pixel then reach the
-## HDMI encoder in the same clk65 cycle.
-
-## Async input paths: buttons with synchronizers
-set_false_path -from [get_ports btn_*] -to [get_pins -hierarchical *sync*/D]
-
-## Unused button inputs (divmmc, multiface): mark as unconstrained
-set_false_path -from [get_ports {btn_divmmc_n_i btn_multiface_n_i}]
-
-## Reset button to clock domains (async, has debounce and sync)
-set_false_path -from [get_ports btn_reset_n_i] -to [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
-set_false_path -from [get_ports btn_reset_n_i] -to [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]]
-
-## Vsync CDC: video_vs (clk_video domain) synchronized to mclk domain via 2-stage synchronizer
-## video_vs_mclk_d/q have ASYNC_REG attribute for proper handling
-set_max_delay -from [get_pins {nextp8_inst/p8video/VSB_reg/C}] -to [get_pins {nextp8_inst/video_vs_mclk_d_reg/D}] -datapath_only 91.3
-
-## PS/2 keyboard (async bidirectional I/O, handled by keyboard controller)
-## Input constraints: async protocol with synchronizers
-set_false_path -from [get_ports {ps2_data_io ps2_pin2_io ps2_clk_io ps2_pin6_io}] -to [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]]
-
-## Output constraints: async protocol, no timing requirements
-set_false_path -to [get_ports {ps2_clk_io ps2_data_io ps2_pin2_io ps2_pin6_io}]
-
-## ESP32 UART (async serial, has CDC in UART module)
-set_false_path -from [get_ports esp_rx_i]
-set_false_path -to [get_ports esp_tx_o]
-
-## ESP32 flow control (async)
-set_false_path -from [get_ports esp_rtr_n_i]
-
-## NextPi accelerator GPIO (async)
-set_false_path -from [get_ports accel_io[*]]
-set_false_path -to [get_ports accel_io[*]]
-
-## ZX Spectrum expansion bus signals (async to FPGA clocks)
-set_false_path -from [get_ports {bus_busreq_n_i bus_int_in_i bus_iorqula_n_i bus_nmi_n_i bus_romcs_i bus_wait_n_i}]
-
-## Joystick inputs (async, sampled at low frequency)
-set_false_path -from [get_ports {joyp1_i joyp2_i joyp3_i joyp4_i joyp6_i joyp9_i}]
-
-## Cassette/tape input (async audio signal)
-set_false_path -from [get_ports ear_port_i]
-
-## SPI flash input (self-timed by internal SPI controller)
-set_false_path -from [get_ports flash_miso_i]
-
-## Unused input ports (not connected in design)
-set_false_path -from [get_ports {btn_divmmc_n_i btn_multiface_n_i}]
-set_false_path -from [get_ports {XADC_VP XADC_VN XADC_15P XADC_15N XADC_7P XADC_7N}]
-
-## Joystick clock domain (very slow, async)
-set_false_path -from [get_clocks joy_clock]
-set_false_path -to [get_clocks joy_clock]
-
-
-## (Removed: false paths from the VRAM BRAMs to p8video/V[RGB]_reg. They matched no paths --
-## VRAM port B feeds vdout2_*_d_reg first -- and those paths are synchronous clk_video paths
-## that must be timed anyway.)
-
-## Multi-cycle path for palette lookup (4 video clocks setup, 3 hold)
-## Palette data is stable for multiple pixel clocks during rendering
-set_multicycle_path 4 -setup -from [get_cells nextp8_inst/p8video/palette*_video_reg[*]] -to [get_cells nextp8_inst/p8video/V*_reg[*]]
-set_multicycle_path 3 -hold -from [get_cells nextp8_inst/p8video/palette*_video_reg[*]] -to [get_cells nextp8_inst/p8video/V*_reg[*]]
-
-
-## PS/2 keyboard parameter sync (quasi-static control)
-set_false_path -from [get_cells nextp8_inst/params_reg[0]] -to [get_cells {nextp8_inst/keyboard/ps2_keyboard/ps2*_sync_reg[0]}]
-
-
-## Inter-PLL clock domain crossings
-## PLL1 (pll): 50MHz input → 11MHz (clk_out1), 325MHz (clk_out2), 40.625MHz (clk_out3)
-## PLL2 (pl2/pll_hdmi): 325MHz input → 65.0MHz (clk_out1), 325.0MHz (clk_out2), 32.5MHz (clk_out3)
-## Vivado derives PLL2's clocks from PLL1's clk_out2, so all of these are "related", but the
-## clk_sys/mclk ↔ clk65/clk_video ratios have no usable common period. These crossings use
-## CDC synchronizers in RTL and are excluded here.
-## clk325 (PLL1 clk_out2) only drives PLL2's CLKIN, and clk_tmds only drives hdmiqout
-## (fed from clk65). Neither has a crossing to any other clock, so they need no exceptions.
-
-## mclk (40.625 MHz) ↔ clk_video (32.5 MHz): different PLLs
-set_false_path -from [get_clocks clk_out3_pll] -to [get_clocks clk_out3_pll_hdmi]
-set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out3_pll]
-
-## mclk (40.625 MHz) ↔ clk65 (65.0 MHz): different PLLs
-set_false_path -from [get_clocks clk_out3_pll] -to [get_clocks clk_out1_pll_hdmi]
-set_false_path -from [get_clocks clk_out1_pll_hdmi] -to [get_clocks clk_out3_pll]
-
-## clk_sys (11 MHz) ↔ clk_video (32.5 MHz): different PLLs
-set_false_path -from [get_clocks clk_out1_pll] -to [get_clocks clk_out3_pll_hdmi]
-set_false_path -from [get_clocks clk_out3_pll_hdmi] -to [get_clocks clk_out1_pll]
-
-## (Removed: false path from p8video/vaddress_reg* to nextp8_inst/vram/... -- neither object
-## exists any more (CRITICAL WARNING 12-4739), and vaddress_main/overlay -> VRAM port B is a
-## synchronous clk_video path that must be timed.)
+## ----------------------------------------------------------------------------
+## Asynchronous / slow I/O
+## ----------------------------------------------------------------------------
+## Inputs are sampled by synchronizers (or slow protocol state machines) and outputs come
+## from registers. The protocols have at least one clk_sys period (90 ns) of margin around
+## every edge, which dwarfs any pad or board delay:
+##   reset button, joystick, keyboard matrix, PS/2, I2C (RTC), ESP UART, accelerator GPIO,
+##   SD card SPI (SCLK >= 2 clk_sys cycles; MISO sampled >= 1 clk_sys cycle after SCLK).
+set_false_path -from [get_ports {btn_reset_n_i joyp*_i keyb_col_i[*] esp_rx_i sd_miso_i \
+                                 ps2_*_io i2c_*_io accel_io[*]}]
+set_false_path -to   [get_ports {joysel_o keyb_row_o[*] esp_tx_o sd_cs0_n_o sd_cs1_n_o \
+                                 sd_sclk_o sd_mosi_o ps2_*_io i2c_*_io accel_io[*]}]
