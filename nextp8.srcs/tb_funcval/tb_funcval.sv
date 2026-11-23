@@ -794,13 +794,16 @@ module tb_funcval;
         end
 
         if (mouse_send_trigger) begin
+            // FUNCVAL_MOUSE_Y/Z use the screen convention (+Y down, +Z scroll up),
+            // as in the sQLux model; a PS/2 mouse reports +Y for up and -Z for
+            // scrolling up, so negate them for the packet.
             mouse.send_movement_packet(
                 mouse_left_btn,
                 mouse_right_btn,
                 mouse_middle_btn,
                 mouse_x,
-                mouse_y,
-                mouse_z
+                -mouse_y,
+                -mouse_z
             );
         end
 
