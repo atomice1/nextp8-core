@@ -936,12 +936,14 @@ module tb_funcval;
         end
     endtask
 
-    assign joyp1 = joysel ? joy1[0] : joy0[0];
-    assign joyp2 = joysel ? joy1[1] : joy0[1];
-    assign joyp3 = joysel ? joy1[2] : joy0[2];
-    assign joyp4 = joysel ? joy1[3] : joy0[3];
-    assign joyp6 = joysel ? joy1[4] : joy0[4];
-    assign joyp9 = joysel ? joy1[5] : joy0[5];
+    // Joystick pins are active low (a pressed switch pulls the line to ground);
+    // joy0/joy1 hold the active-high button state written by the test.
+    assign joyp1 = ~(joysel ? joy1[0] : joy0[0]);
+    assign joyp2 = ~(joysel ? joy1[1] : joy0[1]);
+    assign joyp3 = ~(joysel ? joy1[2] : joy0[2]);
+    assign joyp4 = ~(joysel ? joy1[3] : joy0[3]);
+    assign joyp6 = ~(joysel ? joy1[4] : joy0[4]);
+    assign joyp9 = ~(joysel ? joy1[5] : joy0[5]);
 
     // Built-in keyboard matrix: combinatorial multiplexer
     // keyb_row_o is active-low (one bit low, others high-Z or don't-care)
