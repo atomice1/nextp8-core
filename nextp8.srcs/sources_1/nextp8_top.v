@@ -915,6 +915,11 @@ wire [7:0] mouse_buttons_raw;
 (* ASYNC_REG = "TRUE" *) reg signed [15:0] mouse_x_d, mouse_x_q;
 (* ASYNC_REG = "TRUE" *) reg signed [15:0] mouse_y_d, mouse_y_q;
 (* ASYNC_REG = "TRUE" *) reg signed [15:0] mouse_z_d, mouse_z_q;
+// The mouse positions are accumulators, so a sample taken while one is updated can mix
+// old and new bits. They change at most once per mouse packet, so, as for da_address,
+// a value is accepted only once it has been seen on two consecutive mclk cycles.
+reg signed [15:0] mouse_x_prev, mouse_y_prev, mouse_z_prev;  // mclk domain: previous stage 2
+reg signed [15:0] mouse_x_mclk, mouse_y_mclk, mouse_z_mclk;  // mclk domain: stable values
 (* ASYNC_REG = "TRUE" *) reg [7:0] mouse_buttons_d, mouse_buttons_q;
 reg [7:0] mouse_buttons_q_prev;
 reg [7:0] mouse_buttons_latched;
@@ -1882,6 +1887,12 @@ begin
         mouse_y_q <= 16'd0;
         mouse_z_d <= 16'd0;
         mouse_z_q <= 16'd0;
+        mouse_x_prev <= 16'd0;
+        mouse_y_prev <= 16'd0;
+        mouse_z_prev <= 16'd0;
+        mouse_x_mclk <= 16'd0;
+        mouse_y_mclk <= 16'd0;
+        mouse_z_mclk <= 16'd0;
         mouse_buttons_d <= 8'd0;
         mouse_buttons_q <= 8'd0;
         mouse_buttons_q_prev <= 8'd0;
@@ -1940,6 +1951,12 @@ begin
         mouse_y_q <= mouse_y_d;
         mouse_z_d <= mouse_z_raw;
         mouse_z_q <= mouse_z_d;
+        mouse_x_prev <= mouse_x_q;
+        mouse_y_prev <= mouse_y_q;
+        mouse_z_prev <= mouse_z_q;
+        if (mouse_x_q == mouse_x_prev) mouse_x_mclk <= mouse_x_q;
+        if (mouse_y_q == mouse_y_prev) mouse_y_mclk <= mouse_y_q;
+        if (mouse_z_q == mouse_z_prev) mouse_z_mclk <= mouse_z_q;
         mouse_buttons_d <= mouse_buttons_raw;
         mouse_buttons_q <= mouse_buttons_d;
         mouse_buttons_q_prev <= mouse_buttons_q;
@@ -2089,9 +2106,9 @@ begin
             if (cpu_addr[7:1]==ADDR_JOYSTICK0_LATCHED[7:1] && cpu_rd) memio_out <= {js0_latched, js0_latched};
             if (cpu_addr[7:1]==ADDR_JOYSTICK1_LATCHED[7:1] && cpu_rd) memio_out <= {js1_latched, js1_latched};
             //------------- mouse (16-bit accumulators) ----------
-            if (cpu_addr[7:1]==ADDR_MOUSE_X[7:1] && cpu_rd) memio_out <= mouse_x_q;
-            if (cpu_addr[7:1]==ADDR_MOUSE_Y[7:1] && cpu_rd) memio_out <= mouse_y_q;
-            if (cpu_addr[7:1]==ADDR_MOUSE_Z[7:1] && cpu_rd) memio_out <= mouse_z_q;
+            if (cpu_addr[7:1]==ADDR_MOUSE_X[7:1] && cpu_rd) memio_out <= mouse_x_mclk;
+            if (cpu_addr[7:1]==ADDR_MOUSE_Y[7:1] && cpu_rd) memio_out <= mouse_y_mclk;
+            if (cpu_addr[7:1]==ADDR_MOUSE_Z[7:1] && cpu_rd) memio_out <= mouse_z_mclk;
             if (cpu_addr[7:1]==ADDR_MOUSE_BUTTONS[7:1] && cpu_rd) memio_out <= {mouse_buttons_q, mouse_buttons_q};
             if (cpu_addr[7:1]==ADDR_MOUSE_BUTTONS_LATCHED[7:1] && cpu_rd) memio_out <= {mouse_buttons_latched, mouse_buttons_latched};
         end else begin
