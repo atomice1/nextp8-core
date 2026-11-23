@@ -1606,6 +1606,12 @@ end
 reg [63:0] utimer_64bit=0;
 // CDC synchronizers for utimer_64bit
 (* ASYNC_REG = "TRUE" *) reg [63:0] utimer_64bit_d, utimer_64bit_q;
+// utimer_64bit is a counter, so a sample taken while it increments can mix old and new
+// bits (e.g. a carry seen in some bits only). It changes about once every 40 mclk
+// cycles, so, as for da_address, a value is accepted only once it has been seen on two
+// consecutive mclk cycles; a torn sample never repeats.
+reg [63:0] utimer_64bit_prev;  // mclk domain: previous stage 2
+reg [63:0] utimer_64bit_mclk;  // mclk domain: stable value
 reg [31:0] utcnt_1mhz_phase=0;
 reg utimer_pulse;
 // Phase accumulator for 1 MHz from 10.9550561797752809 MHz clk_sys
@@ -1907,6 +1913,8 @@ begin
         uart_wa_q <= 8'd0;
         utimer_64bit_d <= 64'd0;
         utimer_64bit_q <= 64'd0;
+        utimer_64bit_prev <= 64'd0;
+        utimer_64bit_mclk <= 64'd0;
         qlsd_data_d <= 8'd0;
         qlsd_data_q <= 8'd0;
         ql_sd_ready_d <= 1'd0;
@@ -1963,6 +1971,9 @@ begin
         uart_wa_q <= uart_wa_d;
         utimer_64bit_d <= utimer_64bit;
         utimer_64bit_q <= utimer_64bit_d;
+        utimer_64bit_prev <= utimer_64bit_q;
+        if (utimer_64bit_q == utimer_64bit_prev)
+            utimer_64bit_mclk <= utimer_64bit_q;
         qlsd_data_d <= qlsd_data;
         qlsd_data_q <= qlsd_data_d;
         ql_sd_ready_d <= ql_sd_ready;
@@ -2025,14 +2036,14 @@ begin
             // Reading any of the upper 3 words latches the current timer value
             // Subsequent reads of lower words use the latched value
             if (cpu_addr[7:1]==ADDR_UTIMER_1MHZ_6348[7:1] && cpu_rd) begin
-                utimer_latched <= utimer_64bit_q;
+                utimer_latched <= utimer_64bit_mclk;
                 utimer_last_slice <= 2'd0;
-                memio_out <= utimer_64bit_q[63:48];
+                memio_out <= utimer_64bit_mclk[63:48];
             end
             if (cpu_addr[7:1]==ADDR_UTIMER_1MHZ_4732[7:1] && cpu_rd) begin
                 if (utimer_last_slice != 2'd0) begin
-                    utimer_latched <= utimer_64bit_q;
-                    memio_out <= utimer_64bit_q[47:32];
+                    utimer_latched <= utimer_64bit_mclk;
+                    memio_out <= utimer_64bit_mclk[47:32];
                 end else begin
                     memio_out <= utimer_latched[47:32];
                 end
@@ -2040,8 +2051,8 @@ begin
             end
             if (cpu_addr[7:1]==ADDR_UTIMER_1MHZ_3116[7:1] && cpu_rd) begin
                 if (utimer_last_slice != 2'd1) begin
-                    utimer_latched <= utimer_64bit_q;
-                    memio_out <= utimer_64bit_q[31:16];
+                    utimer_latched <= utimer_64bit_mclk;
+                    memio_out <= utimer_64bit_mclk[31:16];
                 end else begin
                     memio_out <= utimer_latched[31:16];
                 end
@@ -2049,8 +2060,8 @@ begin
             end
             if (cpu_addr[7:1]==ADDR_UTIMER_1MHZ_1500[7:1] && cpu_rd) begin
                 if (utimer_last_slice != 2'd2) begin
-                    utimer_latched <= utimer_64bit_q;
-                    memio_out <= utimer_64bit_q[15:0];
+                    utimer_latched <= utimer_64bit_mclk;
+                    memio_out <= utimer_64bit_mclk[15:0];
                 end else begin
                     memio_out <= utimer_latched[15:0];
                 end
