@@ -400,7 +400,7 @@ initial begin
     usb_hid_scancode_rom[8'h71] = 8'h63; // (keypad) .
     usb_hid_scancode_rom[8'h73] = 8'h5d; // (keypad) 5
     usb_hid_scancode_rom[8'h76] = 8'h29; // escape
-    usb_hid_scancode_rom[8'h77] = 8'h83; // NumberLock
+    usb_hid_scancode_rom[8'h77] = 8'h53; // NumberLock
     usb_hid_scancode_rom[8'h78] = 8'h44; // F11
     usb_hid_scancode_rom[8'h79] = 8'h57; // (keypad) +
     usb_hid_scancode_rom[8'h7b] = 8'h56; // (keypad) -
