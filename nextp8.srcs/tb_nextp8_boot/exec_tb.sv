@@ -153,7 +153,7 @@ wire [15:0] data_out2_o;
 // SRAM model instance (IS61WV204816BLL-10BLI)
 sram #(
     .MEM_FILE(MEM_FILE),
-    .VERBOSE(0)
+    .VERBOSE(1)
 ) sram_inst (
     .addr(ram_addr_o),
     .dq(ram_data_io),

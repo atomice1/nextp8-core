@@ -1,7 +1,7 @@
 //
 // nextp8 core for the ZX Spectrum Next
 //
-// Copyright (C) 2025 Chris January
+// Copyright (C) 2025-2026 Chris January
 // Derived from the Sinclair QL for the ZX Spectrum Next - KS2
 // Copyright (c) 2024 Theodoulos Liontakis (Leon)
 // Copyright (c) 2020 Victor Trucco
@@ -22,6 +22,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 
+`timescale 1ns / 1ps  // explicit: SRAM_PIN_DLY below is in ns
 `default_nettype none
 
  module nextp8 #(
@@ -331,7 +332,7 @@ assign post_code = (!pll_locked || !pll_locked_q) ? 6'd1 : // PLL not locked
                    post_code_cpu;
 
 // Export postcode to top-level wrapper
-assign postcode_o = {1'b1, 1'b1, 1'b1, 1'b1, 1'b0, reset};
+assign postcode_o = post_code;
 
 wire [31:0] build_timestamp;
 wire cfgclk;
@@ -355,7 +356,6 @@ wire [1:0] cpu_busstate;
 wire cpu_rd = (cpu_busstate == 2'b00) || (cpu_busstate == 2'b10);
 wire cpu_wr = (cpu_busstate == 2'b11) && !cpu_rw;
 wire cpu_idle = (cpu_busstate == 2'b01);
-reg [2:0] estate =3'b000;
 
 // ROM overlay control (declared early since used in wire expressions below)
 reg rom_overlay_enabled;
@@ -368,13 +368,24 @@ wire rom_0_active = rom_overlay_enabled && cpu_addr[23:16] == 8'h00;
 wire cpu_ram = cpu_addr[23:22] == 2'b00 && !rom_0_active;
 // ROM access: either 0xf00000 range OR 0x00000000 range with overlay enabled
 wire cpu_rom = (cpu_addr[23:16] == 8'hf0) || rom_0_active;
-wire sram_access = (estate == 3'b000 && cpu_ram && !cpu_idle && !rom_0_active);
+
+// Bus timing:
+//   CPU writes: 1 cycle  - strobed and completed in the cpu_start cycle
+//   CPU reads:  2 cycles - cpu_start cycle presents address/strobes, rd_wait cycle completes
+//   DMA reads:  2 cycles - dma_grant cycle, then dma_wait cycle
+// cpu_start is high for exactly one cycle per bus access and never coincides with a
+// DMA grant, so side-effecting MMIO strobes (memio_go etc.) fire exactly once.
+wire cpu_start;         // assigned in the memory access section
+reg  rd_wait = 1'b0;    // second cycle of a 2-cycle CPU read
+reg  dma_wait = 1'b0;   // second cycle of a 2-cycle audio DMA read
+wire dma_grant;  // assigned in the memory access section
+wire sram_access = (!dma_wait && cpu_ram && !cpu_idle && !rom_0_active && !dma_grant);
 reg [15:0] sram_rdata;  // SRAM read data latched on falling edge
 
-reg [15:0] rom_rdata;  // ROM read data (3-cycle access)
+reg [15:0] rom_rdata;  // ROM read data (registered every cycle from cpu_addr)
 
 wire memio_rd = cpu_act && (cpu_addr[23:20] == 4'b1000);
-wire memio_go = (estate == 3'b001);
+wire memio_go = cpu_start && memio_rd;
 wire p8audio_mem = memio_rd && cpu_addr[8];                              // $800100 - $8001ff
 wire vid_mem = cpu_act && (cpu_addr[23:15] ==  9'b110000000);            // $c00000 - $c07fff
 wire back_mem  = cpu_addr[23:13] == 11'b11000000000;                     // $c00000 - $c01fff
@@ -386,7 +397,8 @@ wire sec_pal_mem = cpu_act && (cpu_addr[23:4] == 20'b11000000100000000010); // $
 wire hc_bf_mem   = cpu_act && (cpu_addr[23:4] == 20'b11000000100000000011); // $c08030 - $c0803f
 wire da_mem  = cpu_act && (cpu_addr[23:14] == 10'b1100000011);           // $c0c000 - $c0ffff
 
-reg [15:0] rdata;
+reg [15:0] rdata;                // Audio DMA read data
+reg [15:0] da_memory_cpu_rdata;  // Registered BRAM read output for CPU access
 reg [15:0] memio_out;
 wire [15:0] vdout1_main;
 wire [15:0] vdout1_overlay;
@@ -399,23 +411,29 @@ wire pal_read_en;
 wire pal_sel;
 
 // Palette control signals
-assign pal_write_en = pal_mem && cpu_wr;
-assign pal_read_en  = pal_mem && cpu_rd && (estate == 3'b000);
+assign pal_write_en = pal_mem && cpu_wr && cpu_start;
+assign pal_read_en  = pal_mem && cpu_rd && cpu_start;
 assign pal_sel = cpu_addr[4] ? vfront : ~vfront;
 
 // Secondary palette and bitfield control signals
-wire sec_pal_write_en = sec_pal_mem && cpu_wr;
+wire sec_pal_write_en = sec_pal_mem && cpu_wr && cpu_start;
 wire sec_pal_sel = ~vfront;  // Always write to back buffer
-wire hc_bf_write_en = hc_bf_mem && cpu_wr;
+wire hc_bf_write_en = hc_bf_mem && cpu_wr && cpu_start;
 wire hc_bf_sel = ~vfront;    // Always write to back buffer
 
 // demultiplex the various data sources
-// For SRAM (cpu_ram) in state 000: use sram_rdata latched on falling edge (1-cycle access)
-// For MMIO/BRAM/ROM (!cpu_ram): use rdata from state 001/010 (3-cycle access)
+// All reads are 2 cycles; the CPU samples cpu_din at the end of the rd_wait cycle.
+//   SRAM:   sram_rdata, latched on the falling edge of the rd_wait cycle
+//   MMIO:   memio_out, registered at the end of the cpu_start cycle
+//   BRAM/ROM/palette: registered (1-cycle latency) outputs addressed in the cpu_start cycle
 wire [15:0] cpu_din =
     memio_rd ? {memio_out} :
     sram_access ? sram_rdata :
-    (cpu_rom || pal_mem || da_mem || vid_mem) ? rdata :
+    cpu_rom ? rom_rdata :
+    da_mem ? da_memory_cpu_rdata :
+    pal_mem ? pal_dout :
+    (vid_mem && (back_mem || front_mem)) ? vdout1_main :
+    (vid_mem && (overlay_back_mem || overlay_front_mem)) ? vdout1_overlay :
     16'hffff;
 
 TG68KdotC_Kernel #(2,2,2,2,2,2,2,1)
@@ -444,8 +462,8 @@ tg68k (
 
 // Monitor ROM overlay state for debugging
 initial begin
-    //$monitor("[$time] ROM overlay: enabled=%b, estate=%03b, cpu_addr=0x%08h, cpu_din=0x%04h, rdata=0x%04h, cpu_rom=%b, sram_access=%b",
-    //    rom_overlay_enabled, estate, cpu_addr, cpu_din, rdata, cpu_rom, sram_access);
+    //$monitor("[$time] ROM overlay: enabled=%b, dma_wait=%b, cpu_addr=0x%08h, cpu_din=0x%04h, rdata=0x%04h, cpu_rom=%b, sram_access=%b",
+    //    rom_overlay_enabled, dma_wait, cpu_addr, cpu_din, rdata, cpu_rom, sram_access);
 end
 
 wire audioL,audioR;
@@ -503,7 +521,6 @@ reg [7:0] volume_control;  // mclk domain (written by CPU), default 0x80
 
 // Dual-port BRAM: Port A = clk65 (audio playback), Port B = mclk (CPU access)
 (* ram_style = "block" *) reg [15:0] da_memory [0:8191];
-reg [15:0] da_memory_cpu_rdata; // Registered BRAM read output for CPU access
 
 // 1KiB ROM at 0xf00000 (512 words x 16 bits)
 (* ram_style = "block" *) reg [15:0] bootstrap_rom_mem [0:511];
@@ -535,12 +552,11 @@ end
 
 // Port B: CPU access (mclk domain)
 always @(posedge mclk) begin
-    // Read path: Register address for 1-cycle BRAM latency (used in 3-cycle state machine)
+    // Read path: 1-cycle BRAM latency (CPU samples it at the end of the 2-cycle read)
     da_memory_cpu_rdata <= da_memory[cpu_addr[13:1]];  // mclk domain
 
-    // Write path: Optimized to 1-cycle - write immediately when da_mem && cpu_wr
-    // No state machine dependency - CPU writes complete in state 000
-    if (da_mem && cpu_wr) begin
+    // Write path: 1-cycle CPU write, strobed once in the cpu_start cycle
+    if (da_mem && cpu_wr && cpu_start) begin
         if (~cpu_ds[0]) da_memory[cpu_addr[13:1]][7:0] <= cpu_dout[7:0];
         if (~cpu_ds[1]) da_memory[cpu_addr[13:1]][15:8] <= cpu_dout[15:8];
     end
@@ -612,7 +628,7 @@ wire        p8audio_dma_req;
 wire        p8audio_dma_ack;
 
 // Latched DMA request/address (captured when req pulses, cleared when serviced)
-// Both p8audio and nextp8_top FSM run on mclk - same clock domain
+// Both p8audio and the bus control logic run on mclk - same clock domain
 reg         p8audio_dma_req_latched;
 reg  [30:0] p8audio_dma_addr_latched;
 
@@ -956,9 +972,9 @@ wire [1:0] vw1_overlay;
 
 reg vfrontreq;
 
-// Combinatorial write enables for VRAM - asserted only when writing in state 000
-assign vw1_main = (estate == 3'b000 && cpu_wr && (back_mem || front_mem)) ? ~cpu_ds : 2'b00;
-assign vw1_overlay = (estate == 3'b000 && cpu_wr && (overlay_back_mem || overlay_front_mem)) ? ~cpu_ds : 2'b00;
+// Combinatorial write enables for VRAM - asserted only in the (single) cpu_start cycle of a write
+assign vw1_main = (cpu_start && cpu_wr && (back_mem || front_mem)) ? ~cpu_ds : 2'b00;
+assign vw1_overlay = (cpu_start && cpu_wr && (overlay_back_mem || overlay_front_mem)) ? ~cpu_ds : 2'b00;
 
 // Combinational VRAM address and data
 assign vaddr1_main = back_mem ? {~vfront, cpu_addr[12:1]} :
@@ -1306,22 +1322,17 @@ end
 // --------- memory/io access and rom initialization ----------
 // -------------------------------------------------------------------------
 
-reg [20:0] raddr;
-reg ramce;
-reg [15:0] rdout;
-reg ramwe;
-reg ramoe;
-reg [1:0] rds;
+// Audio DMA read = 2 cycles, same SRAM data path as a CPU read:
+//   dma_grant cycle and dma_wait cycle: CS#/OE#/LB#/UB# low, address from
+//   p8audio_dma_addr_latched (a register, stable until the DMA is acknowledged);
+//   sram_rdata samples at the falling edge in dma_wait, and rdata holds it from the end of dma_wait.
+// Outside CPU SRAM accesses and DMA the SRAM is deselected.
+wire dma_access = dma_grant || dma_wait;
 
 wire [ 1:0] sys_ds   =  ~cpu_ds;
 wire [15:0] sys_dout =  cpu_dout;
 wire        sys_wr   =  (cpu_wr && cpu_ram);
 wire        sys_oe   =  (cpu_rd && cpu_ram);
-
-// SRAM WE# control using dual-edge toggle mechanism
-reg sram_we_active;
-reg sram_we_toggle_a;
-reg sram_we_toggle_b;
 
 // PLL locked CDC synchronizer for mclk domain
 // Sample asynchronous pll_locked on mclk edge
@@ -1331,73 +1342,122 @@ always @(posedge mclk) begin
     pll_locked_mclk_q <= pll_locked_mclk_d;
 end
 
-// Negedge: Capture write request and toggle A
-always @(negedge mclk) begin
-    if (!pll_locked_mclk_q || reset_mclk_q) begin
-        sram_we_active <= 1'b0;
-        sram_we_toggle_a <= 1'b0;
-    end else begin
-        sram_we_active <= sram_access && sys_wr;
-        if (sram_access && sys_wr) begin
-            sram_we_toggle_a <= ~sram_we_toggle_a;
-        end
-    end
-end
+// -------------------------------------------------------------------------
+// CPU bus cycle control
+//   writes: 1 cycle  (cpu_start cycle; CPU continues at its end)
+//   reads:  2 cycles (cpu_start cycle, then rd_wait cycle; CPU samples at its end)
+// The external SRAM pins (via sram_access) only settle ~12 ns after the rising edge
+// because TG68K addr_out/busstate are combinational, so SRAM reads need the second
+// cycle (tAA = 10 ns). The pins do not switch between the two cycles of a read: the CPU
+// is stalled, and dma_grant/dma_wait (the only other inputs to sram_access) are never set
+// during a CPU read.
+// A pending audio DMA request blocks cpu_start, and DMA is only granted when no
+// read is half-way through (!rd_wait), so a CPU access is never split by DMA.
+// -------------------------------------------------------------------------
+wire bus_run = pll_locked_mclk_q && !cpu_shutdown;
+assign cpu_start = bus_run && !dma_wait && !cpu_idle && !rd_wait && !p8audio_dma_req_latched;
 
-// Posedge: If write was active, toggle B
 always @(posedge mclk) begin
-    if (!pll_locked_mclk_q || reset_mclk_q) begin
-        sram_we_toggle_b <= 1'b0;
-    end else begin
-        if (sram_we_active) begin
-            sram_we_toggle_b <= ~sram_we_toggle_b;
-        end
-    end
+    if (reset_mclk_q || !bus_run)
+        rd_wait <= 1'b0;
+    else
+        rd_wait <= cpu_start && cpu_rd;
 end
 
-assign ram_addr_o = sram_access ? cpu_addr[21:1] : raddr;
-// WE# is active (low) when toggles differ
-assign ram_we_n_o = sram_access ? ~(sram_we_toggle_a ^ sram_we_toggle_b) : ramwe;
-assign ram_cs_n_o = (sram_access || sram_we_active) ? 1'b0 : ramce;
-assign ram_oe_n_o = sram_access ? ~sys_oe : ramoe;
-assign ram_lb_n_o = sram_access ? cpu_ds[0] : rds[0];
-assign ram_ub_n_o = sram_access ? cpu_ds[1] : rds[1];
-assign ram_data_io = (sram_access && sys_wr) ? cpu_dout :
-                     (ramwe ? 16'bZZZZZZZZZZZZZZZZ : rdout);
-
-// cpu_enable generation: combinational logic
-// For SRAM (cpu_ram): stays in state 000, cpu_enable HIGH (1-cycle access)
-// For BRAM writes (da_mem/vid_mem/pal_mem && cpu_wr): stays in state 000, cpu_enable HIGH (1-cycle access, optimized)
-// For MMIO/BRAM/ROM reads (!cpu_ram): goes through 000->001->010 (3-cycle access)
 // Disabled permanently if cpu_shutdown flag is set (until next reset)
-wire cpu_enable = !cpu_shutdown && pll_locked_mclk_q && ((estate == 3'b000 && (cpu_idle || cpu_ram || ((da_mem || vid_mem || pal_mem) && cpu_wr))) || estate == 3'b010);
+wire cpu_enable = bus_run && !dma_wait &&
+                  (cpu_idle || (cpu_start && cpu_wr) || rd_wait);
 
-// Latch SRAM data on falling edge of clock
-// This gives the SRAM time to respond to address changes while ensuring
-// data is stable before the CPU samples it on the next rising edge
+// SRAM WE#: ODDR gives a fixed, short clock-to-pad delay.
+//   high phase of mclk: WE# = 1 (D1)
+//   low phase of mclk:  WE# = 0 if an SRAM write is strobed this cycle (D2, sampled at negedge)
+// WE# rises shortly after the rising edge that ends the write, before the TG68K-driven
+// address/data change (tHA/tHD >= 0; checked by the SRAM output constraints in the XDC).
+// No register-driven pin change happens on that edge (see dma_grant_q).
+wire sram_we_req = cpu_start && sram_access && sys_wr;
+ODDR #(
+    .DDR_CLK_EDGE ("OPPOSITE_EDGE"),
+    .INIT         (1'b1),
+    .SRTYPE       ("SYNC")
+) ram_we_oddr (
+    .Q  (ram_we_n_o),
+    .C  (mclk),
+    .CE (1'b1),
+    .D1 (1'b1),
+    .D2 (~sram_we_req),
+    .R  (1'b0),
+    .S  (reset_mclk_q)
+);
+
+// Behavioural simulation only: in hardware these pins (TG68K-driven, combinational) settle
+// ~12 ns after the rising edge, after WE# (ODDR, <= 5.5 ns). In zero-delay RTL simulation they
+// would change at the edge itself, before the unisim ODDR model raises WE# (100 ps clock-to-Q),
+// and the SRAM model would write to the next address/data. A 1 ns delay restores the hardware
+// ordering (#1 = 1 ns; this file sets its own timescale). Delays are not synthesized.
+`ifdef SYNTHESIS
+`define SRAM_PIN_DLY
+`else
+`define SRAM_PIN_DLY #1
+`endif
+assign `SRAM_PIN_DLY ram_addr_o = sram_access ? cpu_addr[21:1] : p8audio_dma_addr_latched[20:0];
+assign `SRAM_PIN_DLY ram_cs_n_o = !(sram_access || dma_access);
+assign `SRAM_PIN_DLY ram_oe_n_o = sram_access ? ~sys_oe : !dma_access;
+assign `SRAM_PIN_DLY ram_lb_n_o = sram_access ? cpu_ds[0] : !dma_access;
+assign `SRAM_PIN_DLY ram_ub_n_o = sram_access ? cpu_ds[1] : !dma_access;
+assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr) ? cpu_dout : 16'bZZZZZZZZZZZZZZZZ;
+`undef SRAM_PIN_DLY
+
+// SRAM read data capture. A CPU SRAM read is 2 cycles (P0 = rising edge starting it):
+//   P0 .. P1   cpu_start cycle: cpu_enable = 0; address/CS#/OE# reach the pins ~P0+12 ns,
+//              data valid at the FPGA ~P0+25 ns (tAA = 10 ns plus I/O and board delays)
+//   P1 .. P2   rd_wait cycle: this register samples at the falling edge, P1+12.3 = P0+36.9 ns
+//              (~12 ns margin); the CPU then samples cpu_din = sram_rdata at P2 (cpu_enable = 1)
+// An audio DMA read has the same shape (dma_grant cycle, then dma_wait cycle, whose
+// falling-edge sample is copied to rdata), with the address driven earlier from a register.
+// The register runs every falling edge; only the second-cycle sample of a read is used.
+// Capturing here splits the path: pins -> sram_rdata is a 2-cycle path (see the XDC), and
+// sram_rdata -> TG68K data_in is a half-cycle path inside the FPGA.
 always @(negedge mclk) begin
     // When only one byte lane is active, the other lane is undriven (Z).
     // This breaks TG68K so set the inactive byte to 0 to ensure stable data is always present.
-    sram_rdata[15:8] = (ram_ub_n_o && !ram_lb_n_o) ? 8'd0 : ram_data_io[15:8];
-    sram_rdata[7:0]  = (ram_lb_n_o && !ram_ub_n_o) ? 8'd0 : ram_data_io[7:0];
+    sram_rdata[15:8] <= (ram_ub_n_o && !ram_lb_n_o) ? 8'd0 : ram_data_io[15:8];
+    sram_rdata[7:0]  <= (ram_lb_n_o && !ram_ub_n_o) ? 8'd0 : ram_data_io[7:0];
 end
 
 always @(posedge mclk) begin
-    if (estate == 3'b000 || estate == 3'b010) begin
-        //$display("reading from address 0xf0%3x", cpu_addr[9:0]);
-    end else if (estate == 3'b001) begin
-        //$display("read value %4x", rom_rdata);
-    end
     rom_rdata <= bootstrap_rom_mem[cpu_addr[9:1]];  // 9 bits for 1KiB ROM (512 words)
 end
 
-// P8 Audio DMA arbiter signals (depend on estate)
-// Acknowledge is a single-cycle pulse in state 3'b100 (after data latched in state 011)
-assign p8audio_dma_ack = (estate == 3'b100);
+// P8 Audio DMA grant: never in the middle of a 2-cycle CPU or DMA read.
+// DMA drives the SRAM pins from the start of its grant cycle (register-driven, ~3-5 ns),
+// so it must not start on the edge that ends an SRAM write: the address would change
+// before WE# rises (tHA). The grant is therefore decided one cycle ahead and held in a
+// single flip-flop, so it cannot glitch when several of its conditions change on that edge.
+// Grant next cycle if a request is (or will be) latched and next cycle is not:
+//   the 2nd cycle of a DMA read (dma_grant now), the 2nd cycle of a CPU read
+//   (cpu_start && cpu_rd now), or the cycle after an SRAM write (sram_we_req now).
+reg dma_grant_q = 1'b0;
+always @(posedge mclk) begin
+    if (reset_mclk_q)
+        dma_grant_q <= 1'b0;
+    else
+        dma_grant_q <= bus_run && !dma_grant && (p8audio_dma_req || p8audio_dma_req_latched) &&
+                       !(cpu_start && cpu_rd) && !sram_we_req;
+end
+assign dma_grant = dma_grant_q;
+
+// P8 Audio DMA arbiter signals
+// DMA read = 2 cycles: dma_grant then dma_wait (see dma_access); rdata <= sram_rdata at the
+// end of dma_wait. Acknowledge is a single-cycle pulse in the cycle after dma_wait, when rdata
+// is valid (rdata only changes on DMA reads, so it stays valid while the ack is forwarded).
+reg p8audio_dma_ack_q = 1'b0;
+always @(posedge mclk)
+    p8audio_dma_ack_q <= !reset_mclk_q && dma_wait;
+assign p8audio_dma_ack = p8audio_dma_ack_q;
 assign p8audio_dma_rdata = rdata;
 
 // P8 Audio DMA request capture - latch any request pulse until serviced
-// Both p8audio and FSM run on mclk (same clock domain)
+// Both p8audio and the bus control logic run on mclk (same clock domain)
 always @(posedge mclk) begin
     if (reset_mclk_q) begin
         p8audio_dma_req_latched <= 1'b0;
@@ -1408,100 +1468,23 @@ always @(posedge mclk) begin
             p8audio_dma_req_latched <= 1'b1;
             p8audio_dma_addr_latched <= p8audio_dma_addr;
         end
-        // Clear latched request when FSM detects it in state 000
-        // Non-blocking assignment ensures FSM sees old value before it changes
-        else if (p8audio_dma_req_latched && (estate == 3'b000)) begin
+        // Clear latched request in its grant cycle (a new request pulse takes priority)
+        else if (dma_grant) begin
             p8audio_dma_req_latched <= 1'b0;
         end
     end
 end
 
-always @(posedge mclk)
-begin
-    if (pll_locked_mclk_q && !cpu_shutdown)
-    begin
-        case (estate)
-        3'b000: begin
-            // P8 Audio DMA has priority - if requesting, service it first
-            if (p8audio_dma_req_latched) begin
-                ramce <= 1'b0;
-                ramoe <= 1'b0;  // Enable read
-                ramwe <= 1'b1;  // DMA is read-only
-                raddr <= p8audio_dma_addr_latched[20:0];  // DMA address (word-addressed)
-                rds <= 2'b00;   // Both bytes enabled
-                estate <= 3'b011;  // DMA state
-            end else begin
-                // Normal CPU access - latch address when busstate changes from idle
-                ramce <= 1'b1;
-                ramoe <= 1'b1;
-                ramwe <= 1'b1;
-                raddr <= cpu_addr[21:1];
-                rds <= cpu_ds;
-                // Optimized BRAM writes: Write data registered, write enables are combinatorial
-                if (cpu_idle) begin
-                    // CPU idle - cpu_enable automatically HIGH (combinational)
-                    estate <= 3'b000;
-                end else if ((da_mem || vid_mem || pal_mem) && cpu_wr) begin
-                    // BRAM write - optimized 1-cycle: stay in 000, write completes immediately
-                    estate <= 3'b000;
-                end else if (!cpu_ram) begin
-                    // MMIO/BRAM read - use 3-cycle path (000->001->010)
-                    estate <= 3'b001;
-                end else begin
-                    // SRAM access - 1-cycle: stay in 000, cpu_enable is HIGH
-                    // Data sampling handled combinatorially below
-                    estate <= 3'b000;
-                end
-            end
-        end
-        3'b001: begin
-            // Memory access in progress - data propagating from SRAM/BRAM
-            // Note: SRAM read/writes and BRAM writes are optimized to happen in state 000 (1-cycle)
-            // This state is only reached for BRAM reads and MMIO accesses (3-cycle)
-            if (da_mem && !cpu_wr) begin
-                rdata <= da_memory_cpu_rdata;
-            end
-            if (pal_mem && !cpu_wr) begin
-                // Palette read/write now handled by p8video module via MMIO interface
-                // Just latch the read data from p8video
-                rdata <= pal_dout;
-            end
-            if (vid_mem && !cpu_wr) begin
-                if (back_mem || front_mem)
-                    rdata <= vdout1_main;
-                else if (overlay_back_mem || overlay_front_mem)
-                    rdata <= vdout1_overlay;
-            end
-            if (cpu_rom) begin
-                rdata <= rom_rdata;
-            end
-            // cpu_enable will automatically go HIGH in state 010 (combinational)
-            // TG68K samples data_in on rising_edge(clk) when clkena_in='1'
-            estate <= 3'b010;
-            end
-        3'b010: begin
-            // Data valid, CPU sampled on rising edge entering this state
-            // Clean up and return to idle
-            ramwe <= 1'b1;
-            // vw1_main and vw1_overlay are combinatorial, no need to clear
-            // Keep cpu_enable HIGH - state 000 will control it based on cpu_idle
-            estate <= 3'b000;
-        end
-        3'b011: begin
-            // DMA read cycle - data is valid on ram_data_io, ack asserted
-            rdata <= ram_data_io;
-            ramce <= 1'b1;
-            ramoe <= 1'b1;
-            rds <= 2'b00;   // Both bytes enabled for DMA
-            estate <= 3'b100;
-        end
-        3'b100: begin
-            // Complete DMA cycle
-            estate <= 3'b000;
-        end
-        endcase
-    end
-    else    begin estate <=3'b000; ramce<=1'b1; ramoe <= 1'b1; end
+// Audio DMA read sequencing. DMA has priority over starting a new CPU access, but never
+// interrupts a 2-cycle CPU read already in progress (rd_wait).
+always @(posedge mclk) begin
+    if (reset_mclk_q || !bus_run)
+        dma_wait <= 1'b0;
+    else
+        dma_wait <= dma_grant;
+    // Second DMA cycle: data was latched in sram_rdata at this cycle's falling edge
+    if (dma_wait)
+        rdata <= sram_rdata;
 end
 
 //-------------- user timer -----------------

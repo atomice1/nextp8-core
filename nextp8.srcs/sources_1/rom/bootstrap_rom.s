@@ -156,8 +156,8 @@ _start:
     jmp     (%a0)
 
 validation_fail:
-    /* POST 63: Validation failed - halt */
+    /* POST 49: Validation failed - halt */
     lea     _POST_CODE, %a0
-    move.b  #63, (%a0)
+    move.b  #49, (%a0)
 halt_loop:
     bra     halt_loop

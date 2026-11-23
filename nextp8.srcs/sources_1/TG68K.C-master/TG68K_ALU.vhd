@@ -207,7 +207,7 @@ BEGIN
 -----------------------------------------------------------------------------
 -- set OP1in
 -----------------------------------------------------------------------------
-PROCESS (OP2out, reg_QB, opcode, OP1out, OP1in, exe_datatype, addsub_q, execOPC, exec,
+PROCESS (clk, Reset, OP2out, reg_QB, opcode, OP1out, OP1in, exe_datatype, addsub_q, execOPC, exec,
 			bcd_a, result_mulu, result_div, exe_condition, bf_shift, bf_ffo_offset, mulu_reg, BSout,
 			Flags, FlagsSR, bits_out, exec_tas, rot_out, exe_opcode, result, bf_fffo, bf_firstbit, bf_datareg)
 	BEGIN
@@ -1106,8 +1106,8 @@ PROCESS (clk, Reset, exe_opcode, exe_datatype, Flags, last_data_read, OP2out, fl
 	
 ---------------------------------------------------------------------------------
 ------ MULU/MULS
----------------------------------------------------------------------------------	
-PROCESS (exe_opcode, OP2out, muls_msb, mulu_reg, FAsign, mulu_sign, reg_QA, faktorA, faktorB, result_mulu, signedOP)
+---------------------------------------------------------------------------------
+PROCESS (clk, Reset, exe_opcode, OP2out, muls_msb, mulu_reg, FAsign, mulu_sign, reg_QA, faktorA, faktorB, result_mulu, signedOP)
 --PROCESS (exec, reg_QA, OP2out, faktorA, faktorB, signedOP)
 	BEGIN
 	IF MUL_Hardware=1 THEN
@@ -1206,10 +1206,12 @@ PROCESS (exe_opcode, OP2out, muls_msb, mulu_reg, FAsign, mulu_sign, reg_QA, fakt
 		END IF;
 	END PROCESS;
 	
-PROCESS (clk)
+PROCESS (clk, Reset)
 	BEGIN
 		IF rising_edge(clk) THEN
-			IF clkena_lw='1' THEN
+			IF Reset='1' THEN
+				mulu_reg <= (OTHERS => '0');
+			ELSIF clkena_lw='1' THEN
 				IF MUL_Hardware=0 THEN
 					IF micro_state=mul1 THEN
 						mulu_reg(63 downto 32) <= (OTHERS=>'0');
@@ -1219,11 +1221,11 @@ PROCESS (clk)
 						ELSE
 							FAsign <= '0';
 							mulu_reg(31 downto 0) <= reg_QA;
-						END IF;	
+						END IF;
 					ELSIF exec(opcMULU)='0' THEN
-						mulu_reg <= result_mulu(63 downto 0);	
+						mulu_reg <= result_mulu(63 downto 0);
 					END IF;
-				ELSE	
+				ELSE
 					mulu_reg(31 downto 0) <= result_mulu(63 downto 32);
 				END IF;
 			END IF;

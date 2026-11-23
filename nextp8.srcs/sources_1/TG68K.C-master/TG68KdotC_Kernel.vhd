@@ -703,7 +703,7 @@ PROCESS (reg_QA, store_in_tmp, ea_data, long_start, addr, exec, memmaskmux)
 -----------------------------------------------------------------------------
 -- set OP2out
 -----------------------------------------------------------------------------
-PROCESS (OP2out, reg_QB, exe_opcode, exe_datatype, execOPC, exec, use_direct_data, 
+PROCESS (clk, Reset, OP2out, reg_QB, exe_opcode, exe_datatype, execOPC, exec, use_direct_data,
 	     store_in_tmp, data_write_tmp, ea_data)
 	BEGIN
 		OP2out(15 downto 0) <= reg_QB(15 downto 0);
@@ -938,11 +938,14 @@ PROCESS (clk, setdisp, memaddr_a, briefdata, memaddr_delta, setdispbyte, datatyp
 		END IF;	 
 		
 		IF rising_edge(clk) THEN
-			IF clkena_in='1' THEN
+			IF Reset='1' THEN
+				tmp_TG68_PC <= (others => '0');
+				memaddr_delta_rega <= (others => '0');
+			ELSIF clkena_in='1' THEN
 				IF exec(get_2ndOPC)='1' OR (state="10" AND memread(0)='1') THEN
 					tmp_TG68_PC <= addr;
 				END IF;
-				use_base <= '0'; 
+				use_base <= '0';
 				memaddr_delta_regb <= (others => '0');
 				IF memmaskmux(3)='0' OR exec(mem_addsub)='1' THEN
 					memaddr_delta_rega <= addsub_q;
@@ -992,7 +995,7 @@ PROCESS (clk, setdisp, memaddr_a, briefdata, memaddr_delta, setdispbyte, datatyp
 -----------------------------------------------------------------------------
 -- PC Calc + fetch opcode
 -----------------------------------------------------------------------------
-PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data, next_micro_state, stop, make_trace, make_berr, IPL_nr, FlagsSR, set_rot_cnt, opcode, writePCbig, set_exec, exec,
+PROCESS (clk, Reset, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data, next_micro_state, stop, make_trace, make_berr, IPL_nr, FlagsSR, set_rot_cnt, opcode, writePCbig, set_exec, exec,
         PC_dataa, PC_datab, setnextpass, last_data_read, TG68_PC_brw, TG68_PC_word, Z_error, trap_trap, trap_trapv, interrupt, tmp_TG68_PC, TG68_PC, use_VBR_Stackframe, writePCnext)
 	BEGIN
 	
@@ -1054,6 +1057,7 @@ PROCESS (clk, IPL, setstate, addrvalue, state, exec_write_back, set_direct_data,
 				state <= "01";
 				addrvalue <= '0';
 				opcode <= X"2E79"; 					--move $0,a7
+				exe_opcode <= (others => '0');	-- reset here: this process is exe_opcode's only driver
 				trap_interrupt <= '0';
 				interrupt <= '0';
 				last_opc_read  <= X"4EF9";			--jmp nn.l
@@ -4043,7 +4047,7 @@ PROCESS (clk, cpu, OP1out, OP2out, opcode, exe_condition, nextpass, micro_state,
 -----------------------------------------------------------------------------
 -- Conditions
 -----------------------------------------------------------------------------
-PROCESS (exe_opcode, Flags)
+PROCESS (Reset, exe_opcode, Flags)
 	BEGIN
 		CASE exe_opcode(11 downto 8) IS
 			WHEN X"0" => exe_condition <= '1';
