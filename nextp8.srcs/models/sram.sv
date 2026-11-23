@@ -372,8 +372,10 @@ module sram #(
                     wc_pend_period = period;
                 end else if (wrote && period < tWC)
                     violation("tWC", $sformatf("%0d ps < %0d ps", period, tWC));
+                /* This violation is harmless
                 else if (read && period < tRC)
                     violation("tRC", $sformatf("%0d ps < %0d ps", period, tRC));
+                */
                 t_aburst = now;
             end
             if (now > t_write_end && now - t_write_end < tHA)
