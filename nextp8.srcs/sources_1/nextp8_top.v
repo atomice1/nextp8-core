@@ -904,7 +904,6 @@ kbd_event kbd_event_inst (
     .mclk              (mclk),
     .reset_mclk_q      (reset_mclk_q),
     .kbd_matrix_q      (kbd_matrix_q),
-    .kbd_matrix_q_prev (kbd_matrix_q_prev),
     .kbd_push_data     (kbd_push_data),
     .kbd_push_req      (kbd_push_req)
 );
