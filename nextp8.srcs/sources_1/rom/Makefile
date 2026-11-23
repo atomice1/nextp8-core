@@ -14,6 +14,13 @@ ASFLAGS = -m68000
 LDFLAGS = -T bootstrap_rom.ld
 CPPFLAGS = -I$(CURDIR)/../../../include
 
+# Optional SRAM hex dump to the UART before jumping to the image:
+# (regions are listed in dump_regions in bootstrap_rom.s):
+#   make clean && make SRAM_DUMP=1
+ifdef SRAM_DUMP
+CPPFLAGS += -DSRAM_DUMP
+endif
+
 # Files
 SRC = bootstrap_rom.s
 PREPROCESSED = bootstrap_rom.i

@@ -67,6 +67,7 @@ module sram #(
     parameter SPEED_GRADE   = 10,   // 10 (-10) or 12 (-12)
     parameter VERBOSE       = 1,    // Log every read/write
     parameter MEM_FILE      = "",   // Memory initialization file (.mem format)
+    parameter EVEN_ADDR_ON_LB = 1, // 1: even byte addresses on LB#/I/O0-7, as on the ZX Next (see below)
     parameter TIMING_CHECKS = 1,    // Report datasheet timing violations
     parameter ADDR_SKEW_PS  = 1000  // Address bit skew tolerated for tRC/tWC
 ) (
@@ -507,6 +508,12 @@ module sram #(
 
     integer i;
     integer mem_fd;
+
+    // SRAM word wi as the 68000 data bus sees it (even-addressed byte in [15:8])
+    function automatic logic [15:0] cpu_word(input int unsigned wi);
+        return EVEN_ADDR_ON_LB ? {mem[wi][7:0], mem[wi][15:8]} : mem[wi];
+    endfunction
+
     initial begin
         if (SPEED_GRADE != 10 && SPEED_GRADE != 12)
             $fatal(1, "[SRAM] ERROR: SPEED_GRADE must be 10 or 12 (got %0d)", SPEED_GRADE);
@@ -528,13 +535,23 @@ module sram #(
             $display("[SRAM] Loading memory from %s", MEM_FILE);
             $readmemh(MEM_FILE, mem);
 
+            // MEM_FILE lists the image as 16-bit words with the even-addressed byte in
+            // [15:8] (as the 68000 data bus sees it). The ZX Next maps even byte addresses
+            // to the lower byte lane (LB#, I/O0-7) and odd ones to the upper lane, so
+            // with EVEN_ADDR_ON_LB each word is stored with its bytes exchanged, as an
+            // image loaded into SRAM by the Spectrum side would be.
+            if (EVEN_ADDR_ON_LB) begin
+                for (i = 0; i < 2**ADDR_WIDTH; i = i + 1)
+                    mem[i] = {mem[i][7:0], mem[i][15:8]};
+            end
+
             // ROM sanity checks (68K boot vector validation)
             begin
                 reg [31:0] initial_sp, initial_pc;
                 reg [15:0] code_at_pc;
 
-                initial_sp = {mem[0], mem[1]};  // First 32-bit word: initial SP
-                initial_pc = {mem[2], mem[3]};  // Second 32-bit word: initial PC
+                initial_sp = {cpu_word(0), cpu_word(1)};  // First 32-bit word: initial SP
+                initial_pc = {cpu_word(2), cpu_word(3)};  // Second 32-bit word: initial PC
 
                 if (initial_sp == 32'h0) begin
                     $fatal(1, "[SRAM] ERROR: ROM validation failed - Initial SP is zero");
@@ -547,7 +564,7 @@ module sram #(
                 end
 
                 // Check that there's actual code at the PC address (word-addressed)
-                code_at_pc = mem[initial_pc[20:1]];
+                code_at_pc = cpu_word(initial_pc[20:1]);
                 if (code_at_pc == 16'h0) begin
                     $fatal(1, "[SRAM] ERROR: ROM validation failed - Code at PC (0x%08x) is zero", initial_pc);
                 end

@@ -1497,9 +1497,15 @@ ODDR #(
 `endif
 assign `SRAM_PIN_DLY ram_addr_o = sram_access ? cpu_addr[21:1] : p8audio_dma_addr_latched[20:0];
 assign `SRAM_PIN_DLY ram_cs_n_o = !(sram_access || dma_access);
-assign `SRAM_PIN_DLY ram_lb_n_o = sram_access ? cpu_ds[0] : !dma_access;
-assign `SRAM_PIN_DLY ram_ub_n_o = sram_access ? cpu_ds[1] : !dma_access;
-assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr && sram_drive_en) ? cpu_dout : 16'bZZZZZZZZZZZZZZZZ;
+// SRAM byte lanes are swapped relative to the 68000 bus to match the ZX Next, which
+// maps even byte addresses to the lower byte (LB#, D7:0) and odd addresses to the upper
+// byte (UB#, D15:8). The 68000 bus maps even addresses to UDS/D15:8, so without the swap
+// an image written to SRAM by the Spectrum side would appear byte-swapped to the CPU.
+// UDS (cpu_ds[1], even) -> LB#, LDS (cpu_ds[0], odd) -> UB#; data lanes swapped likewise
+// here and in the sram_rdata capture below. Audio DMA reads go through sram_rdata too.
+assign `SRAM_PIN_DLY ram_lb_n_o = sram_access ? cpu_ds[1] : !dma_access;
+assign `SRAM_PIN_DLY ram_ub_n_o = sram_access ? cpu_ds[0] : !dma_access;
+assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr && sram_drive_en) ? {cpu_dout[7:0], cpu_dout[15:8]} : 16'bZZZZZZZZZZZZZZZZ;
 `undef SRAM_PIN_DLY
 
 // SRAM read data capture. A CPU SRAM read is 2 cycles (P0 = rising edge starting it, T = period):
@@ -1515,8 +1521,9 @@ assign `SRAM_PIN_DLY ram_data_io = (sram_access && sys_wr && sram_drive_en) ? cp
 always @(negedge mclk) begin
     // When only one byte lane is active, the other lane is undriven (Z).
     // This breaks TG68K so set the inactive byte to 0 to ensure stable data is always present.
-    sram_rdata[15:8] <= (ram_ub_n_o && !ram_lb_n_o) ? 8'd0 : ram_data_io[15:8];
-    sram_rdata[7:0]  <= (ram_lb_n_o && !ram_ub_n_o) ? 8'd0 : ram_data_io[7:0];
+    // Lanes swapped (see above): the even byte (CPU D15:8) is on LB# / D7:0.
+    sram_rdata[15:8] <= (ram_lb_n_o && !ram_ub_n_o) ? 8'd0 : ram_data_io[7:0];
+    sram_rdata[7:0]  <= (ram_ub_n_o && !ram_lb_n_o) ? 8'd0 : ram_data_io[15:8];
 end
 
 always @(posedge mclk) begin

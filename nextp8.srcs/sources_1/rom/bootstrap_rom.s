@@ -149,6 +149,95 @@ _start:
     lea     0x800003, %a0    /* _POST_CODE address */
     move.b  #5, (%a0)
 
+#ifdef SRAM_DUMP
+    /* Dump the SRAM regions listed in dump_regions to the UART as hex, in
+     * the format of `od -Ax -tx1`: a 6-digit offset, then 16 bytes per line
+     * in address order, each line ending in \r\n. There is no stack (SP is 0 and
+     * the stack would overwrite the SRAM being dumped), so the helpers
+     * below are "called" with a return address in a register: putc via %a6,
+     * puthex via %a5.
+     * Uses %d0, %d1, %d4-%d6, %a2-%a6. */
+    lea     dump_regions, %a4
+
+dump_region:
+    movea.l (%a4)+, %a2         /* region start */
+    move.l  (%a4)+, %d0         /* region end (exclusive); 0 = end of table */
+    beq     dump_done
+    movea.l %d0, %a3
+
+dump_line:
+    cmpa.l  %a3, %a2
+    bhs     dump_region
+
+    /* 6-digit offset */
+    move.l  %a2, %d4
+    moveq   #5, %d5
+    lea     1f, %a5
+    bra     puthex
+1:
+    moveq   #15, %d6            /* 16 bytes per line */
+dump_byte:
+    moveq   #32, %d0            /* ' ' */
+    lea     1f, %a6
+    bra     putc
+1:
+    move.b  (%a2)+, %d4
+    moveq   #1, %d5
+    lea     1f, %a5
+    bra     puthex
+1:
+    dbra    %d6, dump_byte
+
+    moveq   #13, %d0            /* '\r' */
+    lea     1f, %a6
+    bra     putc
+1:
+    moveq   #10, %d0            /* '\n' */
+    lea     dump_line, %a6
+    bra     putc
+
+/* puthex: print the low %d5+1 nibbles of %d4 as lowercase hex, most
+ * significant first. Clobbers %d0, %d1, %d5. Returns via %a5. */
+puthex:
+    move.l  %d4, %d0
+    move.w  %d5, %d1
+    lsl.w   #2, %d1             /* shift = 4 * nibble index */
+    lsr.l   %d1, %d0
+    andi.b  #0x0F, %d0
+    cmpi.b  #10, %d0
+    blo     1f
+    addi.b  #39, %d0            /* 'a' - '0' - 10 */
+1:
+    addi.b  #48, %d0            /* '0' */
+    lea     2f, %a6
+    bra     putc
+2:
+    dbra    %d5, puthex
+    jmp     (%a5)
+
+/* putc: write the byte in %d0 to the UART (blocking). Returns via %a6. */
+putc:
+1:
+    btst    #1, _UART_CTRL      /* wait for ready */
+    beq     1b
+    move.b  %d0, _UART_DATA
+    move.b  #0x01, _UART_CTRL   /* write strobe */
+2:
+    btst    #3, _UART_CTRL      /* wait for write acknowledge */
+    beq     2b
+    move.b  #0x00, _UART_CTRL   /* clear strobe */
+    jmp     (%a6)
+
+/* Regions to dump: start, end (exclusive, multiple of 16 bytes from start).
+ * Terminated by an end of 0. */
+dump_regions:
+    .long   0x000000, 0x000010  /* vector table: initial SP and PC */
+    .long   0x000400, 0x0005C0
+    .long   0, 0
+
+dump_done:
+#endif /* SRAM_DUMP */
+
     /* ROM image validation (equivalent to the checks in models/sram.sv).
      * The ROM overlay is already disabled, so 0x00000000 maps to SRAM and
      * these checks see the loaded image, not this bootstrap ROM.
