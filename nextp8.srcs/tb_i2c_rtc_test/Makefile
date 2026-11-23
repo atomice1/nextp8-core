@@ -46,6 +46,7 @@ SYSTEMVERILOG_SOURCES = \
 VHDL_SOURCES = \
 	$(SRC_DIR)/p8video.vhd \
 	$(SRC_DIR)/dac.vhd \
+	$(SRC_DIR)/flashboot_256.vhd \
 	$(SRC_DIR)/hdmi_out_xilinx.vhd \
 	$(SRC_DIR)/i2c.vhd \
 	$(SRC_DIR)/spi.vhd \
