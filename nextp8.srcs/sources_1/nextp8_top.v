@@ -2003,7 +2003,7 @@ begin
             if (cpu_addr[7:1]==ADDR_HW_VERSION_LO[7:1] && cpu_rd) memio_out <= VERSION[15:0];
             //--------------- I2C --------------------------------------------------
             if (cpu_addr[7:1]==ADDR_I2C_DATA[7:1] && cpu_rd ) memio_out <= {i2c_din_q,i2c_din_q};
-            if (cpu_addr[7:1]==ADDR_I2C_STATUS[7:1] && cpu_rd ) memio_out <= { 14'b0, i2c_err, i2c_busy };
+            if (cpu_addr[7:1]==ADDR_I2C_STATUS[7:1] && cpu_rd ) memio_out <= { 14'b0, i2c_err_q, i2c_busy_q };
             //-------------- ESP UART ----------------------------------------------------------
             if (cpu_addr[7:1]==ADDR_ESP_DATA[7:1] && cpu_rd) memio_out <= {esp_dout_q,esp_dout_q};
             if (cpu_addr[7:1]==ADDR_ESP_CTRL[7:1] && cpu_rd) memio_out <= {4'b0,esp_wa_q,esp_ra_q,esp_rd_q,esp_dr_q, 4'b0,esp_wa_q,esp_ra_q,esp_rd_q,esp_dr_q};
