@@ -2062,7 +2062,7 @@ begin
             if (cpu_addr[7:5]==ADDR_KEYBOARD_MATRIX_LATCHED[7:5] && cpu_rd) memio_out <= {kbd_matrix_latched[{cpu_addr[4:1], 4'b0} +: 8], kbd_matrix_latched[{cpu_addr[4:1], 4'b1000} +: 8]};
             //------------- joystick -----------------------------
             if (cpu_addr[7:1]==ADDR_JOYSTICK0[7:1] && cpu_rd) memio_out <= {js0_q, js0_q};
-            if (cpu_addr[7:1]==ADDR_JOYSTICK1[7:1] && cpu_rd) memio_out <= {js0_q, js0_q};
+            if (cpu_addr[7:1]==ADDR_JOYSTICK1[7:1] && cpu_rd) memio_out <= {js1_q, js1_q};
             //------------- latching joystick (btnp) -------------
             if (cpu_addr[7:1]==ADDR_JOYSTICK0_LATCHED[7:1] && cpu_rd) memio_out <= {js0_latched, js1_latched};
             if (cpu_addr[7:1]==ADDR_JOYSTICK1_LATCHED[7:1] && cpu_rd) memio_out <= {js1_latched, js1_latched};
