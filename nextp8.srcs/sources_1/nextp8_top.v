@@ -2282,17 +2282,17 @@ assign rgb_b_o = video_b_q[7:4];
 wire [P8_PCM_WID-1:0] p8audio_unsigned = p8audio_pcm_out_65_q ^ {1'b1, {(P8_PCM_WID-1){1'b0}}};
 
 // Audio mixing
-wire da_audio_l_raw = da_mono_65_q ? da_data : {da_data[7:0], 8'd0};
-wire da_audio_r_raw = da_mono_65_q ? da_data : {da_data[15:8], 8'd0};
-wire da_audio_l = da_playing ? da_audio_l_raw : 0;
-wire da_audio_r = da_playing ? da_audio_r_raw : 0;
+wire [15:0] da_audio_l_raw = da_mono_65_q ? da_data : {da_data[7:0], 8'd0};
+wire [15:0] da_audio_r_raw = da_mono_65_q ? da_data : {da_data[15:8], 8'd0};
+wire [15:0] da_audio_l = da_playing ? da_audio_l_raw : 16'd0;
+wire [15:0] da_audio_r = da_playing ? da_audio_r_raw : 16'd0;
 // P8 audio is mono, send to both channels
-wire p8audio_extended = {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
+wire [15:0] p8audio_extended = {p8audio_unsigned, {(16-P8_PCM_WID){1'b0}}};
 // Mix digital audio with P8 audio
-wire mixed_l = da_audio_l + p8audio_extended;
-wire mixed_r = da_audio_r + p8audio_extended;
-wire mixed_l_extended = {8'd0, mixed_l};
-wire mixed_r_extended = {8'd0, mixed_r};
+wire [15:0] mixed_l = da_audio_l + p8audio_extended;
+wire [15:0] mixed_r = da_audio_r + p8audio_extended;
+wire [23:0] mixed_l_extended = {8'd0, mixed_l};
+wire [23:0] mixed_r_extended = {8'd0, mixed_r};
 
 // Apply volume scaling to the combined audio
 assign pcm_audio_L = (mixed_l_extended * volume_control_65_q) >> 8;
