@@ -691,7 +691,10 @@ wire [7:0] i2c_din;
 reg [7:0] i2c_dout;
 reg [6:0] i2c_adr=7'b1101000; //DS1307 address
 
-i2c_master #( .input_clk(11000000), .bus_clk(100000) )
+// 50 kHz: i2c_master places START/STOP edges a quarter SCL period from the SCL edges,
+// so at 100 kHz tSU:STO/tHD:STA/tSU:STA are only ~2.5 us. At 50 kHz a quarter is ~5 us,
+// which meets the DS1307's standard-mode minimums (4.0-4.7 us).
+i2c_master #( .input_clk(11000000), .bus_clk(50000) )
 rtc_i2c
 (
     .clk      (clk_sys),                  ///system clock

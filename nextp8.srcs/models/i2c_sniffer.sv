@@ -160,6 +160,7 @@ module i2c_sniffer #(
     time last_scl_fall_time;
     time last_sda_change_time;
     time last_start_time;
+    bit  start_hold_pending;   // START seen, first SCL fall (end of tHD:STA) not yet
     time last_activity_time;  // Last bus activity (any edge)
     time transaction_start_time;
     time master_scl_low_start_time;
@@ -268,6 +269,7 @@ module i2c_sniffer #(
         last_scl_fall_time = 0;
         last_sda_change_time = 0;
         last_start_time = 0;
+        start_hold_pending = 1'b0;
         last_activity_time = 0;
         transaction_start_time = 0;
         master_scl_low_start_time = 0;
@@ -330,12 +332,25 @@ module i2c_sniffer #(
                 // Check if slave released clock stretch
                 if (slave_stretching_clock) begin
                     slave_stretching_clock = 1'b0;
-                    if (VERBOSE) $display("%t SLAVE released clock stretch (duration=%0t)", 
+                    if (VERBOSE) $display("%t SLAVE released clock stretch (duration=%0d ns)", 
                                          $time, $time - clock_stretch_start_time);
                 end
             end else begin
                 // SCL falling edge: data can change after this
                 last_scl_fall_time = $time;
+
+                // Check tHD:STA - hold time after (repeated) START, ended by the first SCL fall
+                if (start_hold_pending) begin
+                    automatic time hold_time = $time - last_start_time;
+                    start_hold_pending = 1'b0;
+                    if (hold_time < T_HD_STA_MIN) begin
+                        $display("%t ERROR: START hold time violation (tHD:STA = %0d ns < %0d ns min)",
+                                $time, hold_time, T_HD_STA_MIN);
+                        timing_violations++;
+                    end else if (VERBOSE) begin
+                        $display("%t Timing OK: START hold time tHD:STA = %0d ns", $time, hold_time);
+                    end
+                end
                 
                 // Check SCL HIGH period timing
                 if (last_scl_rise_time > 0) begin
@@ -420,6 +435,7 @@ module i2c_sniffer #(
             if (bus_phase == PHASE_IDLE) begin
                 $display("%t I2C START CONDITION DETECTED (SDA: 1->0, SCL=1)", $time);
                 last_start_time = $time;
+                start_hold_pending = 1'b1;
                 transaction_start_time = $time;
                 transaction_timeout_detected = 1'b0;
                 incomplete_transaction = 1'b0;
@@ -429,18 +445,19 @@ module i2c_sniffer #(
                 total_repeated_starts++;
                 
                 // Check tSU:STA - setup time before repeated START
-                if (last_scl_fall_time > 0) begin
-                    automatic time setup_time = $time - last_scl_fall_time;
+                if (last_scl_rise_time > 0) begin
+                    automatic time setup_time = $time - last_scl_rise_time;
                     if (setup_time < T_SU_STA_MIN) begin
-                        $display("%t ERROR: START setup time violation (tSU:STA = %0t ns < %0t ns min)",
+                        $display("%t ERROR: START setup time violation (tSU:STA = %0d ns < %0d ns min)",
                                 $time, setup_time, T_SU_STA_MIN);
                         timing_violations++;
                     end else if (VERBOSE) begin
-                        $display("%t Timing OK: START setup time tSU:STA = %0t ns", $time, setup_time);
+                        $display("%t Timing OK: START setup time tSU:STA = %0d ns", $time, setup_time);
                     end
                 end
                 
                 last_start_time = $time;
+                start_hold_pending = 1'b1;
             end
             
             // Initialize for address byte reception
@@ -459,11 +476,11 @@ module i2c_sniffer #(
             if (last_scl_rise_time > 0) begin
                 automatic time setup_time = $time - last_scl_rise_time;
                 if (setup_time < T_SU_STO_MIN) begin
-                    $display("%t ERROR: STOP setup time violation (tSU:STO = %0t ns < %0t ns min)",
+                    $display("%t ERROR: STOP setup time violation (tSU:STO = %0d ns < %0d ns min)",
                             $time, setup_time, T_SU_STO_MIN);
                     timing_violations++;
                 end else if (VERBOSE) begin
-                    $display("%t Timing OK: STOP setup time tSU:STO = %0t ns", $time, setup_time);
+                    $display("%t Timing OK: STOP setup time tSU:STO = %0d ns", $time, setup_time);
                 end
             end
             
@@ -480,7 +497,7 @@ module i2c_sniffer #(
             
             // Print timing statistics summary for this transaction
             if (byte_count > 0) begin
-                $display("%t   Transaction Timing: SCL_LOW [%0t - %0t] ns, SCL_HIGH [%0t - %0t] ns, Violations=%0d",
+                $display("%t   Transaction Timing: SCL_LOW [%0d - %0d] ns, SCL_HIGH [%0d - %0d] ns, Violations=%0d",
                         $time, min_scl_low_period, max_scl_low_period, 
                         min_scl_high_period, max_scl_high_period, timing_violations);
             end
@@ -562,11 +579,11 @@ module i2c_sniffer #(
         if (period > max_scl_low_period) max_scl_low_period = period;
         
         if (period < T_LOW_MIN && !slave_stretching_clock) begin
-            $display("%t ERROR: SCL LOW period violation (tLOW = %0t ns < %0t ns min)",
+            $display("%t ERROR: SCL LOW period violation (tLOW = %0d ns < %0d ns min)",
                     $time, period, T_LOW_MIN);
             timing_violations++;
         end else if (VERBOSE) begin
-            $display("%t Timing OK: SCL LOW period tLOW = %0t ns", $time, period);
+            $display("%t Timing OK: SCL LOW period tLOW = %0d ns", $time, period);
         end
     endtask
 
@@ -576,22 +593,22 @@ module i2c_sniffer #(
         if (period > max_scl_high_period) max_scl_high_period = period;
         
         if (period < T_HIGH_MIN) begin
-            $display("%t ERROR: SCL HIGH period violation (tHIGH = %0t ns < %0t ns min)",
+            $display("%t ERROR: SCL HIGH period violation (tHIGH = %0d ns < %0d ns min)",
                     $time, period, T_HIGH_MIN);
             timing_violations++;
         end else if (VERBOSE) begin
-            $display("%t Timing OK: SCL HIGH period tHIGH = %0t ns", $time, period);
+            $display("%t Timing OK: SCL HIGH period tHIGH = %0d ns", $time, period);
         end
     endtask
 
     task check_data_setup_time(input time setup_time);
         // Check tSU:DAT - data setup time before SCL rising edge
         if (setup_time < T_SU_DAT_MIN) begin
-            $display("%t ERROR: Data setup time violation (tSU:DAT = %0t ns < %0t ns min)",
+            $display("%t ERROR: Data setup time violation (tSU:DAT = %0d ns < %0d ns min)",
                     $time, setup_time, T_SU_DAT_MIN);
             timing_violations++;
         end else if (VERBOSE) begin
-            $display("%t Timing OK: Data setup time tSU:DAT = %0t ns", $time, setup_time);
+            $display("%t Timing OK: Data setup time tSU:DAT = %0d ns", $time, setup_time);
         end
     endtask
 
@@ -599,11 +616,11 @@ module i2c_sniffer #(
         // Check tH:DAT - data hold time after SCL falling edge
         // Note: Maximum hold time is 3.45µs, but we only check minimum (0ns)
         if (hold_time < T_HD_DAT_MIN) begin
-            $display("%t ERROR: Data hold time violation (tH:DAT = %0t ns < %0t ns min)",
+            $display("%t ERROR: Data hold time violation (tH:DAT = %0d ns < %0d ns min)",
                     $time, hold_time, T_HD_DAT_MIN);
             timing_violations++;
         end else if (VERBOSE) begin
-            $display("%t Timing OK: Data hold time tH:DAT = %0t ns", $time, hold_time);
+            $display("%t Timing OK: Data hold time tH:DAT = %0d ns", $time, hold_time);
         end
     endtask
 
@@ -738,7 +755,7 @@ module i2c_sniffer #(
             
             // If no activity for FRAME_TIMEOUT, flag as timeout
             if (elapsed > FRAME_TIMEOUT && !transaction_timeout_detected) begin
-                $display("%t ERROR: Transaction TIMEOUT - No activity for %0t ns", $time, elapsed);
+                $display("%t ERROR: Transaction TIMEOUT - No activity for %0d ns", $time, elapsed);
                 $display("%t   Transaction started at %0t, current phase=%0d", 
                         $time, transaction_start_time, bus_phase);
                 transaction_timeout_detected = 1'b1;
@@ -752,7 +769,7 @@ module i2c_sniffer #(
         if (slave_stretching_clock) begin
             elapsed = $time - clock_stretch_start_time;
             if (elapsed > CLOCK_STRETCH_TIMEOUT) begin
-                $display("%t ERROR: Clock stretch TIMEOUT - Slave holding SCL for %0t ns", 
+                $display("%t ERROR: Clock stretch TIMEOUT - Slave holding SCL for %0d ns", 
                         $time, elapsed);
             end
         end
@@ -778,9 +795,9 @@ module i2c_sniffer #(
         $display("  Arbitration Events:     %0d", arbitration_lost ? 1 : 0);
         $display("");
         $display("Timing Statistics:");
-        $display("  SCL LOW period:         %0t - %0t ns (min: %0t ns)", 
+        $display("  SCL LOW period:         %0d - %0d ns (min: %0d ns)", 
                 min_scl_low_period, max_scl_low_period, T_LOW_MIN);
-        $display("  SCL HIGH period:        %0t - %0t ns (min: %0t ns)", 
+        $display("  SCL HIGH period:        %0d - %0d ns (min: %0d ns)", 
                 min_scl_high_period, max_scl_high_period, T_HIGH_MIN);
         $display("================================================================================");
     endtask

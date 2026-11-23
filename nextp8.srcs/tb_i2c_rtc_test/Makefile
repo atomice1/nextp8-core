@@ -57,7 +57,7 @@ VHDL_SOURCES = \
 # Simulation parameters
 TOP = i2c_rtc_tb
 SNAPSHOT = i2c_rtc_tb_snap
-TIMEOUT ?= 60
+TIMEOUT ?= 180
 
 # xsim commands
 XVLOG = xvlog
