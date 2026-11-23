@@ -34,6 +34,9 @@ module mouse #(
     output wire ps2_data_out,
 
     // Mouse state outputs (16-bit absolute accumulators)
+    // Screen convention, as in the sQLux model and software: +X right, +Y down,
+    // +Z wheel scrolled up. PS/2 reports +Y for up and IntelliMouse reports -Z
+    // for scrolling up, so the Y and Z movements are negated.
     output reg signed [15:0] mouse_x,
     output reg signed [15:0] mouse_y,
     output reg signed [15:0] mouse_z,
@@ -454,7 +457,7 @@ always @(posedge clk) begin
                 if (VERBOSE) $display("Mouse packet Y movement byte: 0x%02x", rbyte);
                 // Sign-extend and accumulate
                 if (VERBOSE) $display("  Y movement sign-extended: %0d", { {8{status_byte[5]}}, rbyte});
-                mouse_y <= mouse_y + { {8{status_byte[5]}}, rbyte};
+                mouse_y <= mouse_y - { {8{status_byte[5]}}, rbyte};
 
                 // If 3-byte mode, reset packet counter and print position
                 if (!intellimouse_mode) begin
@@ -467,7 +470,7 @@ always @(posedge clk) begin
                 if (VERBOSE) $display("Mouse packet Z movement byte: 0x%02x", rbyte);
                 // Sign-extend from bit 3 (lower 4 bits are 2's complement)
                 if (VERBOSE) $display("  Z movement sign-extended: %0d", { {12{rbyte[3]}}, rbyte[3:0]});
-                mouse_z <= mouse_z + { {12{rbyte[3]}}, rbyte[3:0]};
+                mouse_z <= mouse_z - { {12{rbyte[3]}}, rbyte[3:0]};
 
                 // Reset packet counter
                 packet_cnt <= 2'd0;
