@@ -146,3 +146,68 @@ set_false_path -from [get_ports {btn_reset_n_i joyp*_i keyb_col_i[*] esp_rx_i sd
                                  ps2_*_io i2c_*_io accel_io[*]}]
 set_false_path -to   [get_ports {joysel_o keyb_row_o[*] esp_tx_o sd_cs0_n_o sd_cs1_n_o \
                                  sd_sclk_o sd_mosi_o ps2_*_io i2c_*_io accel_io[*]}]
+
+## ----------------------------------------------------------------------------
+## Known-safe clock domain crossings (CDC waivers)
+## ----------------------------------------------------------------------------
+## The asynchronous clock groups above leave these paths untimed. Each one has been
+## checked by hand; the waivers stop report_cdc listing them, so that any new crossing
+## stands out.
+
+## Audio SFX load handshake (mclk -> clk_pcm_8x). The SFX header, request and note data
+## are written on the mclk side, then load_done is toggled through a synchronizer. The
+## clk_pcm_8x side only uses the data (or decodes is_waveform_inst from it) while
+## handling the synchronized load_done strobe, by which time it has been stable for
+## several clk_pcm_8x cycles.
+create_waiver -type CDC -id {CDC-1} -user nextp8 \
+    -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && (NAME =~ *_sys_8x_reg* || NAME =~ *_req_8x_reg* || NAME =~ *sfx_notes_reg*)}] -filter {IS_CLOCK}] \
+    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL}] -filter {DIRECTION == IN && !IS_CLOCK}] \
+    -description {Load handshake: data stable, consumed only on the synchronized load_done strobe}
+create_waiver -type CDC -id {CDC-15} -user nextp8 \
+    -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && (NAME =~ *_sys_8x_reg* || NAME =~ *_req_8x_reg* || NAME =~ *sfx_notes_reg*)}] -filter {IS_CLOCK}] \
+    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL}] -filter {DIRECTION == IN && !IS_CLOCK}] \
+    -description {Load handshake: data stable, consumed only on the synchronized load_done strobe}
+
+## Custom instrument load (clk_pcm_8x -> mclk): the wave ID is held until the request
+## toggle has passed through its synchronizer and been acted on.
+create_waiver -type CDC -id {CDC-17} -user nextp8 \
+    -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/custom_load_wave_pcm_reg*}] -filter {IS_CLOCK}] \
+    -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/sfx_index_req_8x_reg*}] -filter {DIRECTION == IN && !IS_CLOCK}] \
+    -description {Wave ID held stable; consumed only on the synchronized custom_load toggle}
+
+## Multi-bit values through 2-flop synchronizers (ASYNC_REG):
+##   independent bits:  toggles (load_done, custom_load), voice busy/done/pass_done/looping
+##                      flags, joystick js0/js1, hwfx_5f40 bit flags
+##   filtered:          da_address, v_stat_*, music_fade_* (a value is used only once it has
+##                      been seen on two consecutive destination cycles)
+##   quasi-static CPU settings: palettes, hc_bitfield, screen_transform/high_color_mode
+##                      (applied at frame start), da_period
+create_waiver -type CDC -id {CDC-6} -user nextp8 \
+    -to [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/load_done_toggle_pcm_reg* ||
+                                  NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/custom_load_toggle_sys_reg* ||
+                                  NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/hwfx_5f4*_pcm_reg* ||
+                                  NAME =~ nextp8_inst/p8audio_inst/voice_*_sys_d_reg* ||
+                                  NAME =~ nextp8_inst/p8audio_inst/v_stat_*_sys_d_reg* ||
+                                  NAME =~ nextp8_inst/p8audio_inst/music_fade_*_d_reg* ||
+                                  NAME =~ nextp8_inst/js?_d_reg* ||
+                                  NAME =~ nextp8_inst/da_address_mclk_d_reg* ||
+                                  NAME =~ nextp8_inst/da_period_65_d_reg* ||
+                                  NAME =~ nextp8_inst/screen_transform_video_d_reg* ||
+                                  NAME =~ nextp8_inst/high_color_mode_video_d_reg* ||
+                                  NAME =~ nextp8_inst/p8video/*palette*_video_reg* ||
+                                  NAME =~ nextp8_inst/p8video/hc_bf?_video_reg*}] -filter {REF_PIN_NAME == D}] \
+    -description {Multi-bit synchronizer: independent bits, two-sample filtered, or quasi-static}
+
+## Inputs sampled by the protocol rather than a synchronizer:
+##   keyb_col_i  captured into mkeyb/matrix, which is only read >= 800 clk_sys cycles later
+##   sd_miso_i   sampled by the SPI master half an SCLK period after the card drives it
+##   joyp*_i     sampled by joy_clock; js0/js1 then pass through a 2-flop synchronizer
+create_waiver -type CDC -id {CDC-1} -user nextp8 \
+    -from [get_ports {keyb_col_i[*] sd_miso_i joyp*_i}] \
+    -description {Input sampled at a protocol-defined time; settles long before use}
+
+## Clock divider toggle registers: Q is the generated clock source and also feeds back to D.
+create_waiver -type CDC -id {CDC-1} -user nextp8 \
+    -from [get_pins {nextp8_inst/clk_pcm_8x_div_reg/Q nextp8_inst/joy_clk_toggle_reg/Q}] \
+    -to   [get_pins {nextp8_inst/clk_pcm_8x_div_reg/D nextp8_inst/joy_clk_toggle_reg/D}] \
+    -description {Divider register feeding itself; the clock source pin is not a crossing}
