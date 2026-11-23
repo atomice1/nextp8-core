@@ -11,9 +11,9 @@ module p8video_tb #(
 )();
 
 //Clock
-reg clk_video = 0;  // 10.78MHz video clock
+reg clk_video = 0;  // video clock (the period does not matter to the checks)
 reg mclk = 0;
-always #93 clk_video = ~clk_video;  // 10.78MHz (period ~92.8ns)
+always #93 clk_video = ~clk_video;
 always #33 mclk = ~mclk; // ~30MHz for CPU clock
 
 // ---------------------------------------------------------------------------------
@@ -65,6 +65,18 @@ vram_overlay vram_overlay (
   .doutb(vdout2_overlay)
 );
 
+// VRAM read pipeline, identical to nextp8_top: two clk_video registers after
+// the BRAM. Together with p8video's vaddress register and the BRAM read this is
+// the latency p8video's default VRAM_PIPELINE_LATENCY_PIXELS must match.
+reg [15:0] vdout2_main_d = 16'd0, vdout2_main_q = 16'd0;
+reg [15:0] vdout2_overlay_d = 16'd0, vdout2_overlay_q = 16'd0;
+always @(posedge clk_video) begin
+    vdout2_main_d <= vdout2_main;
+    vdout2_main_q <= vdout2_main_d;
+    vdout2_overlay_d <= vdout2_overlay;
+    vdout2_overlay_q <= vdout2_overlay_d;
+end
+
 wire [7:0] video_r, video_g, video_b;
 
 wire video_hs, video_vs;
@@ -112,7 +124,7 @@ reg [4:0] screen_palette [0:15];
 reg [4:0] sec_palette_data [0:15];
 reg [7:0] hc_bitfield_data [0:15];
 
-p8video #(.VRAM_PIPELINE_LATENCY_PIXELS(2)) p8video (
+p8video p8video (  // default VRAM latency, as in nextp8_top
 	.mclk(mclk),
 	.clk_video(clk_video),
 	.reset_sys(reset_mclk_q),
@@ -126,9 +138,9 @@ p8video #(.VRAM_PIPELINE_LATENCY_PIXELS(2)) p8video (
 	.read_en(read_en),
     .pal_sel(pal_sel),
 	.vaddress_main(vaddr2_main),
-	.vdin_main(vdout2_main),
+	.vdin_main(vdout2_main_q),
 	.vaddress_overlay(vaddr2_overlay),
-	.vdin_overlay(vdout2_overlay),
+	.vdin_overlay(vdout2_overlay_q),
     .vfronto(vfront),
     .vfrontreq(vfrontreq),
     .overlay_enable(overlay_enable),
@@ -366,6 +378,26 @@ integer bf_byte, bf_bit_idx, section;
 reg iblank_prev;
 reg video_vs_prev;
 integer frame_count = 0;
+integer fx;                 // x relative to the left edge of the PICO-8 frame
+integer de_count = 0;       // DE pixels in the current line
+integer de_lines = 0;       // DE lines in the current frame
+integer errors = 0;
+localparam integer MAX_ERRORS_SHOWN = 10;
+
+// DE (!iblank) spans the full 1024x768 XGA active area. The 768x768 PICO-8
+// frame is centred in it, with a 128-pixel black border on the left and right.
+localparam integer DE_WIDTH   = 1024;
+localparam integer DE_LINES   = 768;
+localparam integer FRAME_X0   = (DE_WIDTH - 768) / 2;   // 128
+localparam integer FRAME_W    = 768;
+
+task automatic report_error;
+    errors = errors + 1;
+    if (errors >= MAX_ERRORS_SHOWN) begin
+        $display("FAILURE: stopping after %0d errors", errors);
+        $finish;
+    end
+endtask
 
 // Map screen color to main palette system index
 function automatic integer main_pal(input integer idx);
@@ -418,13 +450,34 @@ always @(posedge clk_video) begin
     // Detect vsync falling edge (end of frame)
     if (video_vs_prev && !video_vs) begin
         frame_count <= frame_count + 1;
-        $display("Frame %0d complete at time %t", frame_count, $time);
+        $display("Frame %0d complete at time %t (%0d DE lines)", frame_count, $time, de_lines);
+        if (frame_count >= 2 && de_lines != DE_LINES) begin
+            $display("ERROR: frame %0d has %0d DE lines, expected %0d", frame_count, de_lines, DE_LINES);
+            report_error();
+        end
+        de_lines = 0;
         if (frame_count >= 4) begin
-            $display("SUCCESS: Two validated frames completed successfully");
+            if (errors == 0)
+                $display("SUCCESS: validated frames completed successfully");
+            else
+                $display("FAILURE: %0d errors", errors);
             $finish;
         end
     end
     video_vs_prev <= video_vs;
+
+    // DE geometry: 1024 pixels (512 clk_video cycles, 2 pixels each) per line
+    if (!iblank)
+        de_count = de_count + 2;
+    else if (!iblank_prev && iblank_prev !== 1'bx) begin
+        de_lines = de_lines + 1;
+        if (frame_count >= 2 && de_count != DE_WIDTH) begin
+            $display("ERROR at time %t: DE line %0d is %0d pixels wide, expected %0d",
+                     $time, y, de_count, DE_WIDTH);
+            report_error();
+        end
+        de_count = 0;
+    end
 
     if (!video_vs)
          y <= 0;
@@ -437,8 +490,16 @@ always @(posedge clk_video) begin
              x <= x + 2;
     end
 
-    if (!iblank && init_done && frame_count >= 2) begin
-         px = x / 6;
+    fx = x - FRAME_X0;
+    if (!iblank && init_done && frame_count >= 2 && (fx < 0 || fx >= FRAME_W)) begin
+         // Left/right border inside the active area: must be black
+         if (video_r != 8'h00 || video_g != 8'h00 || video_b != 8'h00) begin
+            $display("ERROR at time %t: border pixel x=%0d, y=%0d is %02h %02h %02h, expected black",
+                     $time, x, y, video_r, video_g, video_b);
+            report_error();
+         end
+    end else if (!iblank && init_done && frame_count >= 2) begin
+         px = fx / 6;
          py = y / 6;
 
          screen_xform(SCREEN_TRANSFORM, px, py, src_x, src_y);
@@ -512,17 +573,17 @@ always @(posedge clk_video) begin
          expected_colour = SCREEN_PALETTE[expected_system_index];
 
          if (video_r != expected_colour[23:16] || video_g != expected_colour[15:8] || video_b != expected_colour[7:0]) begin
-            $display("ERROR at time %t: x=%0d, y=%0d, px=%0d, py=%0d, src_x=%0d, src_y=%0d",
-                     $time, x, y, px, py, src_x, src_y);
+            $display("ERROR at time %t: fx=%0d, y=%0d, px=%0d, py=%0d, src_x=%0d, src_y=%0d",
+                     $time, fx, y, px, py, src_x, src_y);
             $display("  screen_index=%0d, system_index=%0d, hc_mode=0x%02h",
                      expected_screen_index, expected_system_index, HIGH_COLOR_MODE);
             $display("  Expected RGB: %02h %02h %02h", expected_colour[23:16], expected_colour[15:8], expected_colour[7:0]);
             $display("  Got RGB:      %02h %02h %02h", video_r, video_g, video_b);
-            $fatal(1);
+            report_error();
          end else begin
             if ((px % 32 == 0) && (py % 32 == 0)) begin
-                $display("OK at time %t: x=%0d, y=%0d, px=%0d, py=%0d, index=%0d",
-                         $time, x, y, px, py, expected_system_index);
+                $display("OK at time %t: fx=%0d, y=%0d, px=%0d, py=%0d, index=%0d",
+                         $time, fx, y, px, py, expected_system_index);
             end
          end
      end
