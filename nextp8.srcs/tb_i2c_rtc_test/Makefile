@@ -91,7 +91,7 @@ compile_verilog: bootstrap_rom.mem compile_vhdl
 	$(XVLOG) --sv $(SYSTEMVERILOG_SOURCES)
 	@echo ""
 
-bootstrap_rom.mem: bootstrap_rom.mem
+bootstrap_rom.mem: $(SRC_DIR)/rom/bootstrap_rom.mem
 	@echo "Copying bootstrap_rom.mem..."
 	@cp -u $< $@
 
