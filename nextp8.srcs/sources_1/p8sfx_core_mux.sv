@@ -442,7 +442,7 @@ localparam [1:0] PCM_PLAYING  = 2'd2;  // Active playback
 
 reg [1:0] pcm_state [0:7];  // Per-context state in clk_pcm_8x domain
 
-reg [7:0] sfx_length_val_8x [0:7]; // notes to play (0 = no limit), compared with notes_played_8x
+reg [5:0] sfx_length_val_8x [0:7]; // 0-32
 reg [5:0] note_idx_8x [0:7];     // 0-32
 reg [7:0] notes_played_8x [0:7]; // Monotonic counter: total notes played (independent of looping)
 reg [7:0] sample_ctr_8x [0:7];   // Sample counter for note timing (0-182)
@@ -561,7 +561,7 @@ end
 assign voice_busy = voice_busy_r;
 
 // Aliases for current playback state
-wire [7:0] sfx_length_val = sfx_length_val_8x[ctx_idx];
+wire [5:0] sfx_length_val = sfx_length_val_8x[ctx_idx];
 wire [5:0] note_idx = note_idx_8x[ctx_idx];
 wire [7:0] sample_ctr = sample_ctr_8x[ctx_idx];
 wire [7:0] note_ctr = note_ctr_8x[ctx_idx];
@@ -1188,8 +1188,7 @@ task load_done;
         filt_detune_8x[ctx_idx] <= filt_detune_sys_8x[ctx_idx];
         filt_reverb_8x[ctx_idx] <= filt_reverb_sys_8x[ctx_idx];
         filt_dampen_8x[ctx_idx] <= filt_dampen_sys_8x[ctx_idx];
-        // Lengths beyond the 8-bit note counter saturate (rather than wrapping to a short length)
-        sfx_length_val_8x[ctx_idx] <= (sfx_length_req_8x[ctx_idx] > 16'd255) ? 8'd255 : sfx_length_req_8x[ctx_idx][7:0];
+        sfx_length_val_8x[ctx_idx] <= sfx_length_req_8x[ctx_idx];
 
         // Initialize playback state for this context
         note_idx_8x[ctx_idx] <= (sfx_offset_req_8x[ctx_to_load] > 6'd31) ?
@@ -2176,7 +2175,7 @@ always @(posedge clk_pcm_8x) begin
             filt_detune_8x[i] <= 2'd0;
             filt_reverb_8x[i] <= 2'd0;
             filt_dampen_8x[i] <= 2'd0;
-            sfx_length_val_8x[i] <= 8'd0;
+            sfx_length_val_8x[i] <= 6'd0;
             sample_ctr_8x[i] <= 8'd0;
             note_ctr_8x[i] <= 8'd0;
             note_idx_8x[i] <= 6'd0;
