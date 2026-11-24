@@ -378,10 +378,28 @@ function [2:0] custom_from_main;
     end
 endfunction
 
+// Most per-context state is held in distributed RAM (ram_style below), which
+// has no reset. On reset the state of one context is written with its reset
+// values per step, so the core's own reset (core_resetn) is the external reset
+// extended until all 8 contexts have been written: with an external reset of at
+// least 8 steps the two are identical. The sweep also runs after configuration.
+reg [3:0] clr_cnt = 4'd0;           // 0-7: context being reset, 8: sweep complete
+reg       clr_resetn_prev = 1'b0;   // resetn_pcm_8x on the previous step
+always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
+    clr_resetn_prev <= resetn_pcm_8x;
+    if (!resetn_pcm_8x && clr_resetn_prev)
+        clr_cnt <= 4'd0;            // reset asserted: start a new sweep
+    else if (!clr_cnt[3])
+        clr_cnt <= clr_cnt + 4'd1;
+end
+wire core_resetn = resetn_pcm_8x && clr_cnt[3];
+// Per-context state write address: the current context, or the sweep position
+wire [2:0] wctx = core_resetn ? ctx_idx : clr_cnt[2:0];
+
 reg clock_toggle; // Clock toggle for HWFX half-clock-rate
 
 always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
-    if (!resetn_pcm_8x) begin
+    if (!core_resetn) begin
         ctx_idx <= 3'd0;
         // Reset clock cycle toggle for HWFX processing
         clock_toggle <= 1'b0;
@@ -420,18 +438,28 @@ reg [7:0] header_filters_sys_8x [0:7];
 reg [7:0] header_speed_sys_8x [0:7];
 reg [7:0] header_loopst_sys_8x [0:7];
 reg [7:0] header_loopen_sys_8x [0:7];
-reg [7:0] speed_byte_8x [0:7]; // 0-255
-reg       bass_flag_8x [0:7];
-reg       is_waveform_inst_8x [0:7];
-reg [5:0] loop_start_8x [0:7]; // 0-32
-reg [5:0] loop_end_8x [0:7];   // 0-32
+(* ram_style = "distributed" *) reg [7:0] speed_byte_8x [0:7]; // 0-255
+reg [7:0] speed_byte_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg       bass_flag_8x [0:7];
+reg       bass_flag_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg       is_waveform_inst_8x [0:7];
+reg       is_waveform_inst_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [5:0] loop_start_8x [0:7]; // 0-32
+reg [5:0] loop_start_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [5:0] loop_end_8x [0:7];   // 0-32
+reg [5:0] loop_end_nx;  // next value for the current context
 
 // Filter settings
-reg       filt_noiz_8x [0:7];
-reg       filt_buzz_8x [0:7];
-reg [1:0] filt_detune_8x [0:7]; // 0-2
-reg [1:0] filt_reverb_8x [0:7]; // 0-2
-reg [1:0] filt_dampen_8x [0:7]; // 0-2
+(* ram_style = "distributed" *) reg       filt_noiz_8x [0:7];
+reg       filt_noiz_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg       filt_buzz_8x [0:7];
+reg       filt_buzz_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [1:0] filt_detune_8x [0:7]; // 0-2
+reg [1:0] filt_detune_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [1:0] filt_reverb_8x [0:7]; // 0-2
+reg [1:0] filt_reverb_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [1:0] filt_dampen_8x [0:7]; // 0-2
+reg [1:0] filt_dampen_nx;  // next value for the current context
 
 // Internal PCM output storage for CUSTOM contexts
 reg signed [PCM_WID-1:0] custom_pcm_out [0:3];  // PCM output per CUSTOM context (contexts 0,2,4,6)
@@ -446,63 +474,100 @@ localparam [1:0] PCM_PLAYING  = 2'd2;  // Active playback
 
 reg [1:0] pcm_state [0:7];  // Per-context state in clk_pcm_16x domain
 
-reg [5:0] sfx_length_val_8x [0:7]; // notes to play, 0-63 (0 = no limit)
-reg [5:0] note_idx_8x [0:7];     // 0-32
-reg [5:0] notes_played_8x [0:7]; // Total notes played (independent of looping), saturating at 63
-reg [7:0] sample_ctr_8x [0:7];   // Sample counter for note timing (0-182)
-reg [7:0] note_ctr_8x [0:7];     // Note counter (0-speed-1)
+(* ram_style = "distributed" *) reg [5:0] sfx_length_val_8x [0:7]; // notes to play, 0-63 (0 = no limit)
+reg [5:0] sfx_length_val_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [5:0] note_idx_8x [0:7];     // 0-32
+reg [5:0] note_idx_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [5:0] notes_played_8x [0:7]; // Total notes played (independent of looping), saturating at 63
+reg [5:0] notes_played_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [7:0] sample_ctr_8x [0:7];   // Sample counter for note timing (0-182)
+reg [7:0] sample_ctr_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [7:0] note_ctr_8x [0:7];     // Note counter (0-speed-1)
+reg [7:0] note_ctr_nx;  // next value for the current context
 
 // Current note parameters
-reg [5:0] cur_note_idx_8x [0:7]; // Note index at last decode (for stat reporting)
-reg [5:0] cur_pitch_8x [0:7];   // 0-63
-reg [2:0] cur_wave_8x [0:7];    // 0-7
-reg [2:0] cur_vol_8x [0:7];     // 0-7
-reg [2:0] cur_eff_8x [0:7];     // 0-7
-reg       cur_custom_8x [0:7];
+(* ram_style = "distributed" *) reg [5:0] cur_note_idx_8x [0:7]; // Note index at last decode (for stat reporting)
+reg [5:0] cur_note_idx_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [5:0] cur_pitch_8x [0:7];   // 0-63
+reg [5:0] cur_pitch_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [2:0] cur_wave_8x [0:7];    // 0-7
+reg [2:0] cur_wave_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [2:0] cur_vol_8x [0:7];     // 0-7
+reg [2:0] cur_vol_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [2:0] cur_eff_8x [0:7];     // 0-7
+reg [2:0] cur_eff_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg       cur_custom_8x [0:7];
+reg       cur_custom_nx;  // next value for the current context
 
 // Previous note (for slide)
-reg [5:0] prev_pitch_8x [0:7];  // 0-63
-reg [2:0] prev_vol_8x [0:7];    // 0-7
+(* ram_style = "distributed" *) reg [5:0] prev_pitch_8x [0:7];  // 0-63
+reg [5:0] prev_pitch_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [2:0] prev_vol_8x [0:7];    // 0-7
+reg [2:0] prev_vol_nx;  // next value for the current context
 
 // Note envelope
-reg [NOFF_WID-1:0] note_offset_8x [0:7];
-reg [(ATK_REL_BITS-1):0] attack_ctr_8x [0:7];
-reg [(ATK_REL_BITS-1):0] release_ctr_8x [0:7];
-reg       releasing_8x [0:7];
+(* ram_style = "distributed" *) reg [NOFF_WID-1:0] note_offset_8x [0:7];
+reg [NOFF_WID-1:0] note_offset_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [(ATK_REL_BITS-1):0] attack_ctr_8x [0:7];
+reg [(ATK_REL_BITS-1):0] attack_ctr_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [(ATK_REL_BITS-1):0] release_ctr_8x [0:7];
+reg [(ATK_REL_BITS-1):0] release_ctr_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg       releasing_8x [0:7];
+reg       releasing_nx;  // next value for the current context
 
 // Arpeggio
-reg        arp_active_8x [0:7];
-reg [2:0]  arp_accum_8x [0:7];    // 0-7
-reg [1:0]  next_group_pos_8x [0:7];
-reg [7:0]  arp_speed_8x [0:7];    // Arpeggio speed 0,2,4,8
+(* ram_style = "distributed" *) reg        arp_active_8x [0:7];
+reg        arp_active_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [2:0]  arp_accum_8x [0:7];    // 0-7
+reg [2:0]  arp_accum_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [1:0]  next_group_pos_8x [0:7];
+reg [1:0]  next_group_pos_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [7:0]  arp_speed_8x [0:7];    // Arpeggio speed 0,2,4,8
+reg [7:0]  arp_speed_nx;  // next value for the current context
 
 // SFX data from RAM
 // Used for both note data and waveform dat
-reg [15:0] sfx_data_8x [0:7];        // 16-bit word read from RAM
-reg        sfx_byte_sel_8x [0:7];    // Byte select bit for waveform mode
+(* ram_style = "distributed" *) reg [15:0] sfx_data_8x [0:7];        // 16-bit word read from RAM
+reg [15:0] sfx_data_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg        sfx_byte_sel_8x [0:7];    // Byte select bit for waveform mode
+reg        sfx_byte_sel_nx;  // next value for the current context
 
 // DSP state
-reg [VIB_PRC-1:0] eff_vib_phase_8x [0:7];
-reg [PHASE_WID-1:0] phase_acc_8x [0:7];
-reg [WAVE_WID-1:0] detune_acc_8x [0:7];
-reg [INC_WID-1:0] eff_inc_8x [0:7];
-reg [VOL_WID-1:0] eff_vol_8x [0:7];
+(* ram_style = "distributed" *) reg [VIB_PRC-1:0] eff_vib_phase_8x [0:7];
+reg [VIB_PRC-1:0] eff_vib_phase_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [PHASE_WID-1:0] phase_acc_8x [0:7];
+reg [PHASE_WID-1:0] phase_acc_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [WAVE_WID-1:0] detune_acc_8x [0:7];
+reg [WAVE_WID-1:0] detune_acc_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [INC_WID-1:0] eff_inc_8x [0:7];
+reg [INC_WID-1:0] eff_inc_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [VOL_WID-1:0] eff_vol_8x [0:7];
+reg [VOL_WID-1:0] eff_vol_nx;  // next value for the current context
 reg [PMUL_WID-1:0] phase_mult_8x [0:7];  // 0.25-60.40795601
-reg [INC_WID-1:0] detune_inc_8x [0:7];
+(* ram_style = "distributed" *) reg [INC_WID-1:0] detune_inc_8x [0:7];
+reg [INC_WID-1:0] detune_inc_nx;  // next value for the current context
 
 // Noise generators
-reg [LFSR_WID-1:0]        lfsr_8x [0:7];
-reg signed [BROWN_WID-1:0] brown_state_8x [0:7];
-reg [5:0]         lfsr_repeat_counter_8x [0:7];  // 0-63 sample-and-hold counter
-reg signed [SAMP_WID-1:0]  lfsr_sample_8x [0:7];  // held LFSR sample
+(* ram_style = "distributed" *) reg [LFSR_WID-1:0]        lfsr_8x [0:7];
+reg [LFSR_WID-1:0]        lfsr_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg signed [BROWN_WID-1:0] brown_state_8x [0:7];
+reg signed [BROWN_WID-1:0] brown_state_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [5:0]         lfsr_repeat_counter_8x [0:7];  // 0-63 sample-and-hold counter
+reg [5:0]         lfsr_repeat_counter_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg signed [SAMP_WID-1:0]  lfsr_sample_8x [0:7];  // held LFSR sample
+reg signed [SAMP_WID-1:0]  lfsr_sample_nx;  // next value for the current context
 
 // Filter state
-reg signed [SAMP_WID-1:0] damp_state_8x [0:7];
-reg [DAMP_WID-1:0] damp_alpha_8x [0:7];
+(* ram_style = "distributed" *) reg signed [SAMP_WID-1:0] damp_state_8x [0:7];
+reg signed [SAMP_WID-1:0] damp_state_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [DAMP_WID-1:0] damp_alpha_8x [0:7];
+reg [DAMP_WID-1:0] damp_alpha_nx;  // next value for the current context
 
 // Reverb indices (per-context) - single index, uses REVERB_TAPS (LONG)
-reg [9:0] rev_idx_8x [0:7];         // 0-(REVERB_TAPS-1) - current write position
-reg [9:0] rev_idx_valid_8x [0:7];   // 0-(REVERB_TAPS-1) - number of valid delay line samples
+(* ram_style = "distributed" *) reg [9:0] rev_idx_8x [0:7];         // 0-(REVERB_TAPS-1) - current write position
+reg [9:0] rev_idx_nx;  // next value for the current context
+(* ram_style = "distributed" *) reg [9:0] rev_idx_valid_8x [0:7];   // 0-(REVERB_TAPS-1) - number of valid delay line samples
+reg [9:0] rev_idx_valid_nx;  // next value for the current context
 
 // Waveform generator output, and the base sample held for the context of the
 // next enabled clk_pcm_16x edge (see the main clk_pcm_16x block)
@@ -561,7 +626,7 @@ wire [1:0] filt_dampen = filt_dampen_8x[ctx_idx];
 // front of the synchronizer could let a glitch be captured.
 reg [3:0] voice_busy_r;
 always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
-    if (!resetn_pcm_8x)
+    if (!core_resetn)
         voice_busy_r <= 4'b0000;
     else
         voice_busy_r <= {pcm_state[7] != PCM_IDLE, pcm_state[5] != PCM_IDLE,
@@ -1126,7 +1191,7 @@ end
 
 // Synchronize to clk_pcm_16x and detect edges
 always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
-    if (!resetn_pcm_8x) begin
+    if (!core_resetn) begin
         load_done_toggle_pcm <= 8'd0;
         load_done_toggle_pcm_q <= 8'd0;
         load_done_toggle_pcm_prev <= 8'd0;
@@ -1158,7 +1223,7 @@ always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
 end
 
 always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
-    if (!resetn_pcm_8x) begin
+    if (!core_resetn) begin
         hwfx_5f40_pcm <= 8'd0;
         hwfx_5f40_pcm_q <= 8'd0;
         hwfx_5f41_pcm <= 8'd0;
@@ -1191,54 +1256,54 @@ wire [7:0] load_done_strobe = load_done_toggle_pcm_q ^ load_done_toggle_pcm_prev
 task load_done;
     begin
         // Copy header data from clk_sys domain (CDC crossing - safe because sys domain is idle)
-        speed_byte_8x[ctx_idx] <= speed_byte_sys_8x[ctx_idx];
-        bass_flag_8x[ctx_idx] <= bass_flag_sys_8x[ctx_idx];
-        is_waveform_inst_8x[ctx_idx] <= is_waveform_inst_sys_8x[ctx_idx];
-        loop_start_8x[ctx_idx] <= loop_start_sys_8x[ctx_idx];
-        loop_end_8x[ctx_idx] <= loop_end_sys_8x[ctx_idx];
-        filt_noiz_8x[ctx_idx] <= filt_noiz_sys_8x[ctx_idx];
-        filt_buzz_8x[ctx_idx] <= filt_buzz_sys_8x[ctx_idx];
-        filt_detune_8x[ctx_idx] <= filt_detune_sys_8x[ctx_idx];
-        filt_reverb_8x[ctx_idx] <= filt_reverb_sys_8x[ctx_idx];
-        filt_dampen_8x[ctx_idx] <= filt_dampen_sys_8x[ctx_idx];
-        sfx_length_val_8x[ctx_idx] <= sfx_length_req_8x[ctx_idx];
+        speed_byte_nx = speed_byte_sys_8x[ctx_idx];
+        bass_flag_nx = bass_flag_sys_8x[ctx_idx];
+        is_waveform_inst_nx = is_waveform_inst_sys_8x[ctx_idx];
+        loop_start_nx = loop_start_sys_8x[ctx_idx];
+        loop_end_nx = loop_end_sys_8x[ctx_idx];
+        filt_noiz_nx = filt_noiz_sys_8x[ctx_idx];
+        filt_buzz_nx = filt_buzz_sys_8x[ctx_idx];
+        filt_detune_nx = filt_detune_sys_8x[ctx_idx];
+        filt_reverb_nx = filt_reverb_sys_8x[ctx_idx];
+        filt_dampen_nx = filt_dampen_sys_8x[ctx_idx];
+        sfx_length_val_nx = sfx_length_req_8x[ctx_idx];
 
         // Initialize playback state for this context
-        note_idx_8x[ctx_idx] <= (sfx_offset_req_8x[ctx_to_load] > 6'd31) ?
+        note_idx_nx = (sfx_offset_req_8x[ctx_to_load] > 6'd31) ?
                                         6'd31 : sfx_offset_req_8x[ctx_to_load];
-        notes_played_8x[ctx_idx] <= 6'd0;  // Reset note counter
+        notes_played_nx = 6'd0;  // Reset note counter
         // Don't reset phase accumulator as it will result in pops in between SFX when playing music.
-        //phase_acc_8x[ctx_idx] <= 0;
-        //detune_acc_8x[ctx_idx] <= 0;
-        releasing_8x[ctx_idx] <= 1'b0;
-        note_offset_8x[ctx_idx] <= 0;
-        attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
-        release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd1}};
-        arp_active_8x[ctx_idx] <= 1'b0;
-        arp_accum_8x[ctx_idx] <= 3'd0;
-        next_group_pos_8x[ctx_idx] <= 2'd0;
+        //phase_acc_nx = 0;
+        //detune_acc_nx = 0;
+        releasing_nx = 1'b0;
+        note_offset_nx = 0;
+        attack_ctr_nx = {ATK_REL_BITS{1'd0}};
+        release_ctr_nx = {ATK_REL_BITS{1'd1}};
+        arp_active_nx = 1'b0;
+        arp_accum_nx = 3'd0;
+        next_group_pos_nx = 2'd0;
 
         // Waveform instrument gets special initialization
         // Use is_waveform_inst_sys_8x directly since is_waveform_inst_8x was just updated above
         if (is_waveform_inst_sys_8x[ctx_idx]) begin
-            cur_custom_8x[ctx_idx] <= 1'd0;
-            cur_eff_8x[ctx_idx] <= 3'd0;
-            cur_vol_8x[ctx_idx] <= 3'd5;
-            cur_wave_8x[ctx_idx] <= 3'd0;
-            cur_pitch_8x[ctx_idx] <= 6'd24;
-            attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
-            releasing_8x[ctx_idx] <= 1'b0;
+            cur_custom_nx = 1'd0;
+            cur_eff_nx = 3'd0;
+            cur_vol_nx = 3'd5;
+            cur_wave_nx = 3'd0;
+            cur_pitch_nx = 6'd24;
+            attack_ctr_nx = {ATK_REL_BITS{1'b1}};
+            releasing_nx = 1'b0;
             // Clear sfx_data to prevent playing from stale data
-            sfx_data_8x[ctx_idx] <= 16'd0;
+            sfx_data_nx = 16'd0;
             // Waveform instruments start immediately in PLAYING
             pcm_state[ctx_idx] <= PCM_PLAYING;
         end else begin
-            eff_inc_8x[ctx_idx] <= 0;
-            detune_inc_8x[ctx_idx] <= 0;
-            eff_vol_8x[ctx_idx] <= 0;
-            cur_eff_8x[ctx_idx] <= 3'd0;
-            cur_vol_8x[ctx_idx] <= 3'd0;
-            cur_pitch_8x[ctx_idx] <= 6'd0;
+            eff_inc_nx = 0;
+            detune_inc_nx = 0;
+            eff_vol_nx = 0;
+            cur_eff_nx = 3'd0;
+            cur_vol_nx = 3'd0;
+            cur_pitch_nx = 6'd0;
 
             // Note instruments: Set counters to just before note tick so normal timing logic handles initial decode
             // Need to be 3 samples before tick to allow time for:
@@ -1246,8 +1311,8 @@ task load_done;
             // - Sample -2: Check for arpeggio, read arpeggio note if needed
             // - Sample -1: decode_current_note(), advance_note()
             // - Sample 0: First note tick, transition from PCM_WARM_UP to PCM_PLAYING
-            sample_ctr_8x[ctx_idx] <= NOTE_TICK_DIV - 8'd3;
-            note_ctr_8x[ctx_idx] <= speed_byte_sys_8x[ctx_idx] - 8'd1;
+            sample_ctr_nx = NOTE_TICK_DIV - 8'd3;
+            note_ctr_nx = speed_byte_sys_8x[ctx_idx] - 8'd1;
 
             pcm_state[ctx_idx] <= PCM_WARM_UP;
         end
@@ -1323,10 +1388,10 @@ task calculate_eff_inc;
         if (!is_main_context(ctx_idx) && phase_mult_8x[ctx_idx + 1] != 0) begin
             // CUSTOM context (even): multiply base_inc by phase multiplier from MAIN
             // U18F18 eff_inc = U18F18 base_inc * U18F12 phase_mult → U18F18
-            eff_inc_8x[ctx_idx] = `fp_custom_phase_mul_uu(base_inc, phase_mult_8x[ctx_idx + 1]);
+            eff_inc_nx = `fp_custom_phase_mul_uu(base_inc, phase_mult_8x[ctx_idx + 1]);
         end else begin
             // MAIN context or CUSTOM without multiplier: use base_inc
-            eff_inc_8x[ctx_idx] = base_inc;  // U18F18
+            eff_inc_nx = base_inc;  // U18F18
         end
     end
 endtask
@@ -1337,38 +1402,38 @@ task calculate_detune_inc;
         case (cur_wave)
             3'd0: begin  // TRIANGLE
                 if (filt_detune == 2'd1)
-                    detune_inc_8x[ctx_idx] = eff_inc - (eff_inc >> 2);
+                    detune_inc_nx = eff_inc - (eff_inc >> 2);
                 else if (filt_detune == 2'd2)
-                    detune_inc_8x[ctx_idx] = eff_inc + (eff_inc >> 1);
+                    detune_inc_nx = eff_inc + (eff_inc >> 1);
                 else
-                    detune_inc_8x[ctx_idx] = eff_inc;
+                    detune_inc_nx = eff_inc;
             end
 
             3'd5: begin  // ORGAN
                 if (filt_detune == 2'd1)
-                    detune_inc_8x[ctx_idx] = eff_inc + (eff_inc >> 8);
+                    detune_inc_nx = eff_inc + (eff_inc >> 8);
                 else if (filt_detune == 2'd2)
-                    detune_inc_8x[ctx_idx] = (eff_inc + (eff_inc >> 8)) << 2;
+                    detune_inc_nx = (eff_inc + (eff_inc >> 8)) << 2;
                 else
-                    detune_inc_8x[ctx_idx] = eff_inc;
+                    detune_inc_nx = eff_inc;
             end
 
             3'd7: begin  // PHASER
                 if (filt_detune == 2'd1)
-                    detune_inc_8x[ctx_idx] = eff_inc - (eff_inc >> 6);
+                    detune_inc_nx = eff_inc - (eff_inc >> 6);
                 else if (filt_detune == 2'd2)
-                    detune_inc_8x[ctx_idx] = (eff_inc + (eff_inc >> 8)) << 1;
+                    detune_inc_nx = (eff_inc + (eff_inc >> 8)) << 1;
                 else
-                    detune_inc_8x[ctx_idx] = eff_inc;
+                    detune_inc_nx = eff_inc;
             end
 
             default: begin  // Other waveforms
                 if (filt_detune == 2'd1)
-                    detune_inc_8x[ctx_idx] = eff_inc + (eff_inc >> 8);
+                    detune_inc_nx = eff_inc + (eff_inc >> 8);
                 else if (filt_detune == 2'd2)
-                    detune_inc_8x[ctx_idx] = (eff_inc + (eff_inc >> 8)) << 1;
+                    detune_inc_nx = (eff_inc + (eff_inc >> 8)) << 1;
                 else
-                    detune_inc_8x[ctx_idx] = eff_inc;
+                    detune_inc_nx = eff_inc;
             end
         endcase
     end
@@ -1383,24 +1448,24 @@ task calculate_eff_vol;
                 if (prev_vol > 3'd0) begin
                     // eff_vol = prev_vol + (cur_vol - prev_vol) * note_offset
                     vol_diff = $signed({1'b0, cur_vol}) - $signed({1'b0, prev_vol});
-                    eff_vol_8x[ctx_idx] = (prev_vol << VOL_PRC) + VOL_WID'(({{NOFF_WID{vol_diff[3]}}, vol_diff} * $signed({{4'd0, note_offset}})) >>> (NOFF_WID - VOL_PRC));
+                    eff_vol_nx = (prev_vol << VOL_PRC) + VOL_WID'(({{NOFF_WID{vol_diff[3]}}, vol_diff} * $signed({{4'd0, note_offset}})) >>> (NOFF_WID - VOL_PRC));
                 end else begin
-                    eff_vol_8x[ctx_idx] = cur_vol << VOL_PRC;
+                    eff_vol_nx = cur_vol << VOL_PRC;
                 end
             end
 
             3'd4: begin  // Fade in: volume * note_offset
                 // U8F5 eff_vol = U3F0 cur_vol * U24F24 note_offset → U8F5
-                eff_vol_8x[ctx_idx] = `fp_vol_env_mul_uu(cur_vol, note_offset);
+                eff_vol_nx = `fp_vol_env_mul_uu(cur_vol, note_offset);
             end
 
             3'd5: begin  // Fade out: volume * (1.0 - note_offset)
                 // U8F5 eff_vol = U3F0 cur_vol * U24F24 ~note_offset → U8F5
-                eff_vol_8x[ctx_idx] = `fp_vol_env_mul_uu(cur_vol, ~note_offset);
+                eff_vol_nx = `fp_vol_env_mul_uu(cur_vol, ~note_offset);
             end
 
             default: begin  // No volume effect
-                eff_vol_8x[ctx_idx] = cur_vol << VOL_PRC;
+                eff_vol_nx = cur_vol << VOL_PRC;
             end
         endcase
     end
@@ -1421,8 +1486,8 @@ task decode_current_note;
     reg       should_attack;
     begin
         // Save previous note for slide effect
-        prev_pitch_8x[ctx_idx] <= cur_pitch;
-        prev_vol_8x[ctx_idx] <= cur_vol;
+        prev_pitch_nx = cur_pitch;
+        prev_vol_nx = cur_vol;
 
         // Read note bytes from RAM (sfx_data was pre-fetched in main always block)
         // sfx_data[15:8] = byte0, sfx_data[7:0] = byte1
@@ -1437,11 +1502,11 @@ task decode_current_note;
         pitch  = note_byte0[5:0];
 
         // Store current note parameters
-        cur_custom_8x[ctx_idx] <= custom;
-        cur_eff_8x[ctx_idx] <= eff;
-        cur_vol_8x[ctx_idx] <= vol;
-        cur_wave_8x[ctx_idx] <= wave;
-        cur_pitch_8x[ctx_idx] <= pitch;
+        cur_custom_nx = custom;
+        cur_eff_nx = eff;
+        cur_vol_nx = vol;
+        cur_wave_nx = wave;
+        cur_pitch_nx = pitch;
 
         // Check if attack is needed
         should_attack = (eff != 3'd1) &&
@@ -1449,12 +1514,12 @@ task decode_current_note;
                           pitch != cur_pitch ||
                           vol != cur_vol) ^ (custom == 1'b1 && eff == 3'd3));
         if (should_attack) begin
-            attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'd0}};
+            attack_ctr_nx = {ATK_REL_BITS{1'd0}};
         end else begin
-            attack_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b1}};
+            attack_ctr_nx = {ATK_REL_BITS{1'b1}};
         end
-        releasing_8x[ctx_idx] <= 1'b0;
-        note_offset_8x[ctx_idx] <= 0;
+        releasing_nx = 1'b0;
+        note_offset_nx = 0;
 
         // Handle custom instruments: when cur_custom is set, trigger SFX loading on paired CUSTOM context
         if (custom && is_main_context(ctx_idx)) begin
@@ -1523,9 +1588,9 @@ task advance_note;
 
         // Apply the new note_idx and increment the note counter. It saturates
         // rather than wrapping, so it stays >= any length (max 63) and >= 32.
-        note_idx_8x[ctx_idx] <= new_note_idx;
+        note_idx_nx = new_note_idx;
         if (!should_stop && notes_played_8x[ctx_idx] != 6'd63) begin
-            notes_played_8x[ctx_idx] <= notes_played_8x[ctx_idx] + 6'd1;
+            notes_played_nx = notes_played_8x[ctx_idx] + 6'd1;
         end
 
         // Reset arpeggio group position if we moved to a new group
@@ -1577,10 +1642,10 @@ task advance_note_timing;
                                 (loop_start != 6'd0 && loop_end == 6'd0 && note_idx >= loop_start) ||
                                 (loop_start == loop_end && note_idx == NOTE_MAX_INDEX + 1));
                 if (should_release || about_to_stop) begin
-                    releasing_8x[ctx_idx] <= 1'b1;
-                    release_ctr_8x[ctx_idx] <= {ATK_REL_BITS{1'b0}};
+                    releasing_nx = 1'b1;
+                    release_ctr_nx = {ATK_REL_BITS{1'b0}};
                 end else begin
-                    releasing_8x[ctx_idx] <= 1'b0;
+                    releasing_nx = 1'b0;
                 end
             end
         end
@@ -1588,31 +1653,31 @@ task advance_note_timing;
         // Arpeggio accumulator: increment every sample when arpeggio is active
         if (arp_active && sample_ctr >= NOTE_TICK_DIV - 1) begin
             if (arp_accum >= arp_speed - 1) begin
-                arp_accum_8x[ctx_idx] <= 3'd0;
+                arp_accum_nx = 3'd0;
 
                 // Advance to next position in group
-                next_group_pos_8x[ctx_idx] <= (next_group_pos == 2'd3) ? 2'd0 : (next_group_pos + 2'd1);
+                next_group_pos_nx = (next_group_pos == 2'd3) ? 2'd0 : (next_group_pos + 2'd1);
             end else begin
-                arp_accum_8x[ctx_idx] <= arp_accum + 3'd1;
+                arp_accum_nx = arp_accum + 3'd1;
             end
         end
 
         // Sample counter: increment every cycle
         if (sample_ctr >= NOTE_TICK_DIV - 1) begin
-            sample_ctr_8x[ctx_idx] <= 8'd0;
+            sample_ctr_nx = 8'd0;
 
             // Note counter: check if note should advance
             if (note_ctr >= speed_byte - 1) begin
-                note_ctr_8x[ctx_idx] <= 8'd0;
+                note_ctr_nx = 8'd0;
 
                 // Save the current note index (note_idx is always the *next* note)
-                cur_note_idx_8x[ctx_idx] <= note_idx;
+                cur_note_idx_nx = note_idx;
 
                 // Advance to next note
                 advance_note(should_stop, new_arpeggio_group);
 
                 if (new_arpeggio_group) begin
-                    next_group_pos_8x[ctx_idx] <= 2'd0;
+                    next_group_pos_nx = 2'd0;
                 end
 
                 // Handle state transitions after first note advance
@@ -1626,10 +1691,10 @@ task advance_note_timing;
                     pcm_state[ctx_idx] <= PCM_PLAYING;
                 end
             end else begin
-                note_ctr_8x[ctx_idx] <= note_ctr + 1;
+                note_ctr_nx = note_ctr + 1;
             end
         end else begin
-            sample_ctr_8x[ctx_idx] <= sample_ctr + 1;
+            sample_ctr_nx = sample_ctr + 1;
         end
     end
 endtask
@@ -1638,23 +1703,23 @@ endtask
 task update_noise_state;
     begin
         // LFSR for noise
-        lfsr_8x[ctx_idx] <= {lfsr[14:0], lfsr[15]^lfsr[13]^lfsr[9]^lfsr[8]};
+        lfsr_nx = {lfsr[14:0], lfsr[15]^lfsr[13]^lfsr[9]^lfsr[8]};
  
         if (filt_noiz) begin
             // Sample-and-hold LFSR update
             if (lfsr_repeat_counter == 6'd0) begin
                 // Capture SAMP_WID bits from LFSR as signed sample
-                lfsr_sample_8x[ctx_idx] <= $signed(lfsr[SAMP_WID-1:0]);
+                lfsr_sample_nx = $signed(lfsr[SAMP_WID-1:0]);
                 // Reset counter
-                lfsr_repeat_counter_8x[ctx_idx] <= ~cur_pitch;
+                lfsr_repeat_counter_nx = ~cur_pitch;
             end else begin
                 // Hold current sample, decrement counter
-                lfsr_repeat_counter_8x[ctx_idx] <= lfsr_repeat_counter - 6'd1;
+                lfsr_repeat_counter_nx = lfsr_repeat_counter - 6'd1;
             end
         end else begin
             // S19F18 brown_state -= S19F18 brown_state * U18F18 eff_inc * 8 (POST_SHIFT=3)
             // S19F18 brown_state += (lfsr < 0) ? S19F18 -1/32 : S19F18 1/32
-            brown_state_8x[ctx_idx] <= brown_state - `fp_brown_mul_su(brown_state, eff_inc) + (lfsr[7] ? -14'sd8192 : 14'sd8192);
+            brown_state_nx = brown_state - `fp_brown_mul_su(brown_state, eff_inc) + (lfsr[7] ? -14'sd8192 : 14'sd8192);
         end
     end
 endtask
@@ -1673,25 +1738,25 @@ task sample_tick;
 
         // Phase accumulator updates
         if (phase_acc + eff_inc >= PHASE_ACC_MAX) begin
-            phase_acc_8x[ctx_idx] <= phase_acc + eff_inc - PHASE_ACC_MAX;
+            phase_acc_nx = phase_acc + eff_inc - PHASE_ACC_MAX;
         end else begin
-            phase_acc_8x[ctx_idx] <= phase_acc + eff_inc;
+            phase_acc_nx = phase_acc + eff_inc;
         end
-        detune_acc_8x[ctx_idx] <= detune_acc + detune_inc;
+        detune_acc_nx = detune_acc + detune_inc;
         // Vibrato phase accumulator (~7.5 Hz (10.77 Hz) modulation)
-        eff_vib_phase_8x[ctx_idx] <= eff_vib_phase + 1;
+        eff_vib_phase_nx = eff_vib_phase + 1;
 
         // Note offset ramp (for slide/drop effects)
-        note_offset_8x[ctx_idx] <= note_offset + {{(NOFF_WID - NOFF_LUT_WID){1'b0}}, note_offset_lut[speed_byte]};
+        note_offset_nx = note_offset + {{(NOFF_WID - NOFF_LUT_WID){1'b0}}, note_offset_lut[speed_byte]};
 
         // Attack/release counters
         if (attack_ctr != {ATK_REL_BITS{1'b1}}) begin
-            attack_ctr_8x[ctx_idx] <= attack_ctr + 1;
+            attack_ctr_nx = attack_ctr + 1;
         end
 
         // Release counter decrement
         if (release_ctr != {ATK_REL_BITS{1'd1}}) begin
-            release_ctr_8x[ctx_idx] <= release_ctr + 1;
+            release_ctr_nx = release_ctr + 1;
         end
 
         // Update noise state (LFSR and brown noise)
@@ -2054,17 +2119,17 @@ task apply_dampen;
     begin
         // Calculate dampen alpha with HWFX overrides
         if (hw_low_dmp && hw_high_dmp) begin
-            damp_alpha_8x[ctx_idx] <= DAMP_ALPHA_STRONG;
+            damp_alpha_nx = DAMP_ALPHA_STRONG;
         end else if (hw_low_dmp) begin
-            damp_alpha_8x[ctx_idx] <= DAMP_ALPHA_HIGH;
+            damp_alpha_nx = DAMP_ALPHA_HIGH;
         end else if (hw_high_dmp && filt_dampen < 2'd2) begin
-            damp_alpha_8x[ctx_idx] <= DAMP_ALPHA_LOW;
+            damp_alpha_nx = DAMP_ALPHA_LOW;
         end else begin
             case (filt_dampen)
-                2'd0:    damp_alpha_8x[ctx_idx] <= 0;
-                2'd1:    damp_alpha_8x[ctx_idx] <= DAMP_ALPHA_LOW;
-                2'd2:    damp_alpha_8x[ctx_idx] <= DAMP_ALPHA_HIGH;
-                default: damp_alpha_8x[ctx_idx] <= DAMP_ALPHA_STRONG;
+                2'd0:    damp_alpha_nx = 0;
+                2'd1:    damp_alpha_nx = DAMP_ALPHA_LOW;
+                2'd2:    damp_alpha_nx = DAMP_ALPHA_HIGH;
+                default: damp_alpha_nx = DAMP_ALPHA_STRONG;
             endcase
         end
 
@@ -2073,7 +2138,7 @@ task apply_dampen;
             // damp_err = sample - damp_state (sign-extended)
             damp_err = $signed({sample[SAMP_WID-1], sample}) - $signed({damp_state[SAMP_WID-1], damp_state});
             // damp_state += damp_err * damp_alpha
-            damp_state_8x[ctx_idx] <= damp_state + `fp_damp_mul_su(damp_err, damp_alpha);
+            damp_state_nx = damp_state + `fp_damp_mul_su(damp_err, damp_alpha);
             sample = damp_state;
         end
     end
@@ -2184,7 +2249,57 @@ always @(posedge clk_pcm_16x) begin
         wf_base_sample <= wf_sample;
 
     if (pcm_8x_ce) begin
-        if (!resetn_pcm_8x) begin
+        // Per-context state in distributed RAM: start from the stored values,
+        // and store the next values once at the end of the step
+        arp_accum_nx = arp_accum_8x[ctx_idx];
+        arp_active_nx = arp_active_8x[ctx_idx];
+        arp_speed_nx = arp_speed_8x[ctx_idx];
+        attack_ctr_nx = attack_ctr_8x[ctx_idx];
+        bass_flag_nx = bass_flag_8x[ctx_idx];
+        brown_state_nx = brown_state_8x[ctx_idx];
+        cur_custom_nx = cur_custom_8x[ctx_idx];
+        cur_eff_nx = cur_eff_8x[ctx_idx];
+        cur_note_idx_nx = cur_note_idx_8x[ctx_idx];
+        cur_pitch_nx = cur_pitch_8x[ctx_idx];
+        cur_vol_nx = cur_vol_8x[ctx_idx];
+        cur_wave_nx = cur_wave_8x[ctx_idx];
+        damp_alpha_nx = damp_alpha_8x[ctx_idx];
+        damp_state_nx = damp_state_8x[ctx_idx];
+        detune_acc_nx = detune_acc_8x[ctx_idx];
+        detune_inc_nx = detune_inc_8x[ctx_idx];
+        eff_inc_nx = eff_inc_8x[ctx_idx];
+        eff_vib_phase_nx = eff_vib_phase_8x[ctx_idx];
+        eff_vol_nx = eff_vol_8x[ctx_idx];
+        filt_buzz_nx = filt_buzz_8x[ctx_idx];
+        filt_dampen_nx = filt_dampen_8x[ctx_idx];
+        filt_detune_nx = filt_detune_8x[ctx_idx];
+        filt_noiz_nx = filt_noiz_8x[ctx_idx];
+        filt_reverb_nx = filt_reverb_8x[ctx_idx];
+        is_waveform_inst_nx = is_waveform_inst_8x[ctx_idx];
+        lfsr_nx = lfsr_8x[ctx_idx];
+        lfsr_repeat_counter_nx = lfsr_repeat_counter_8x[ctx_idx];
+        lfsr_sample_nx = lfsr_sample_8x[ctx_idx];
+        loop_end_nx = loop_end_8x[ctx_idx];
+        loop_start_nx = loop_start_8x[ctx_idx];
+        next_group_pos_nx = next_group_pos_8x[ctx_idx];
+        note_ctr_nx = note_ctr_8x[ctx_idx];
+        note_idx_nx = note_idx_8x[ctx_idx];
+        note_offset_nx = note_offset_8x[ctx_idx];
+        notes_played_nx = notes_played_8x[ctx_idx];
+        phase_acc_nx = phase_acc_8x[ctx_idx];
+        prev_pitch_nx = prev_pitch_8x[ctx_idx];
+        prev_vol_nx = prev_vol_8x[ctx_idx];
+        release_ctr_nx = release_ctr_8x[ctx_idx];
+        releasing_nx = releasing_8x[ctx_idx];
+        rev_idx_nx = rev_idx_8x[ctx_idx];
+        rev_idx_valid_nx = rev_idx_valid_8x[ctx_idx];
+        sample_ctr_nx = sample_ctr_8x[ctx_idx];
+        sfx_byte_sel_nx = sfx_byte_sel_8x[ctx_idx];
+        sfx_data_nx = sfx_data_8x[ctx_idx];
+        sfx_length_val_nx = sfx_length_val_8x[ctx_idx];
+        speed_byte_nx = speed_byte_8x[ctx_idx];
+
+        if (!core_resetn) begin
             // Reset control signals
             sfx_done <= 4'd0;
             force_stop_pcm_sticky <= 8'd0;
@@ -2194,48 +2309,7 @@ always @(posedge clk_pcm_16x) begin
             // Reset all contexts
             for (i=0; i<8; i=i+1) begin
                 pcm_state[i] <= PCM_IDLE;
-                speed_byte_8x[i] <= 8'd0;
-                bass_flag_8x[i] <= 1'b0;
-                is_waveform_inst_8x[i] <= 1'b0;
-                loop_start_8x[i] <= 6'd0;
-                loop_end_8x[i] <= 6'd0;
-                filt_noiz_8x[i] <= 1'b0;
-                filt_buzz_8x[i] <= 1'b0;
-                filt_detune_8x[i] <= 2'd0;
-                filt_reverb_8x[i] <= 2'd0;
-                filt_dampen_8x[i] <= 2'd0;
-                sfx_length_val_8x[i] <= 6'd0;
-                sample_ctr_8x[i] <= 8'd0;
-                note_ctr_8x[i] <= 8'd0;
-                note_idx_8x[i] <= 6'd0;
-                phase_acc_8x[i] <= 0;
-                detune_acc_8x[i] <= 0;
                 // Initialize all other per-context registers
-                cur_note_idx_8x[i] <= 6'd0;
-                cur_pitch_8x[i] <= 6'd0;
-                cur_wave_8x[i] <= 3'd0;
-                cur_vol_8x[i] <= 3'd0;
-                cur_eff_8x[i] <= 3'd0;
-                cur_custom_8x[i] <= 1'b0;
-                prev_pitch_8x[i] <= 6'd0;
-                prev_vol_8x[i] <= 3'd0;
-                note_offset_8x[i] <= 0;
-                attack_ctr_8x[i] <= {ATK_REL_BITS{1'b1}};
-                release_ctr_8x[i] <= {ATK_REL_BITS{1'd1}};
-                releasing_8x[i] <= 1'b0;
-                arp_active_8x[i] <= 1'b0;
-                arp_accum_8x[i] <= 3'd0;
-                next_group_pos_8x[i] <= 2'd0;
-                arp_speed_8x[i] <= 8'd0;
-                eff_vib_phase_8x[i] <= 0;
-                lfsr_8x[i] <= 16'hACE1;  // Non-zero seed
-                brown_state_8x[i] <= 0;
-                lfsr_repeat_counter_8x[i] <= 6'd0;
-                lfsr_sample_8x[i] <= 0;
-                damp_alpha_8x[i] <= 0;
-                damp_state_8x[i] <= 0;
-                rev_idx_8x[i] <= 9'd0;
-                rev_idx_valid_8x[i] <= 9'd0;
             end
             // Reset main voice output arrays
             for (i=0; i<4; i=i+1) begin
@@ -2300,7 +2374,7 @@ always @(posedge clk_pcm_16x) begin
 
                         // Handle force_release (disable looping, continue playing)
                         else if (force_release_pcm_sticky[ctx_idx]) begin
-                            loop_end_8x[ctx_idx] <= loop_start_8x[ctx_idx];
+                            loop_end_nx = loop_start_8x[ctx_idx];
                             force_release_pcm_sticky[ctx_idx] <= 1'b0;
                             // State remains unchanged
                         end
@@ -2332,11 +2406,11 @@ always @(posedge clk_pcm_16x) begin
                             if (is_waveform_inst) begin
                                 // Waveform/PCM instrument: read from phase accumulator
                                 sfx_read_addr = phase_acc[WAVE_PRC-1:WAVE_PRC-5];
-                                sfx_byte_sel_8x[ctx_idx] <= phase_acc[WAVE_PRC-6];
+                                sfx_byte_sel_nx = phase_acc[WAVE_PRC-6];
                             end else begin
                                 // Note instrument: default read next note (note_idx)
                                 sfx_read_addr = (note_idx <= NOTE_MAX_INDEX) ? note_idx[4:0] : 5'd0;
-                                sfx_byte_sel_8x[ctx_idx] <= 1'b0;
+                                sfx_byte_sel_nx = 1'b0;
 
                                 // 2 samples before main note tick: check if next note has arpeggio effect
                                 if (should_check_arpeggio_effect) begin
@@ -2346,19 +2420,19 @@ always @(posedge clk_pcm_16x) begin
                                     if ((next_eff == 3'd6 || next_eff == 3'd7) && note_idx <= NOTE_MAX_INDEX) begin
                                         // Arpeggio effect detected! Read arpeggio note instead.
                                         sfx_read_addr = ({note_idx[5:2], next_group_pos} <= NOTE_MAX_INDEX) ? {note_idx[5:2], next_group_pos} : 5'd0;
-                                        arp_active_8x[ctx_idx] <= 1'b1;
+                                        arp_active_nx = 1'b1;
                                         // Arpeggio speed calculation
-                                        arp_speed_8x[ctx_idx] <= (next_eff == 3'd6) ? ((speed_byte <= 8) ? 8'd2 : 8'd4) :
+                                        arp_speed_nx = (next_eff == 3'd6) ? ((speed_byte <= 8) ? 8'd2 : 8'd4) :
                                                                  (next_eff == 3'd7) ? ((speed_byte <= 8) ? 8'd4 : 8'd8) :
                                                                 8'd0;
                                         // Initialize arpeggio state
                                         if (!arp_active) begin
-                                            arp_accum_8x[ctx_idx] <= 3'd7; // Will trigger decode_current_note and then become 0 on next sample tick
+                                            arp_accum_nx = 3'd7; // Will trigger decode_current_note and then become 0 on next sample tick
                                         end
                                     end else begin
                                         // No arpeggio effect
                                         // TODO: If the end of the main note does not end along with the end of the arpeggio note its envelope won't be released properly.
-                                        arp_active_8x[ctx_idx] <= 1'b0;
+                                        arp_active_nx = 1'b0;
                                     end
                                 end
                                 else if (is_two_samples_before_arp_note_tick) begin
@@ -2397,7 +2471,7 @@ always @(posedge clk_pcm_16x) begin
 
                             // Read from next position, write to current position
                             // Read SFX note data from merged array (block RAM)
-                            sfx_data_8x[ctx_idx] <= sfx_notes[{ctx_idx, sfx_read_addr}];
+                            sfx_data_nx = sfx_notes[{ctx_idx, sfx_read_addr}];
 
                             // Flattened reverb array access for current context
                             // Address = ctx_idx * REVERB_TAPS + idx
@@ -2405,9 +2479,9 @@ always @(posedge clk_pcm_16x) begin
                             reverb_flat[{ctx_idx, rev_idx}] <= pre_reverb_sample;
 
                             // Update reverb index to next position
-                            rev_idx_8x[ctx_idx] <= next_idx;
+                            rev_idx_nx = next_idx;
                             if (rev_idx > rev_idx_valid)
-                                rev_idx_valid_8x[ctx_idx] <= rev_idx + 1;
+                                rev_idx_valid_nx = rev_idx + 1;
                         end // sample tick
                     end
 
@@ -2421,6 +2495,101 @@ always @(posedge clk_pcm_16x) begin
 
         // Update status outputs
         update_status_outputs();
+
+        // Store the per-context state: the next values of the current context,
+        // or during reset the reset values of the context being swept (state
+        // without a reset value keeps its contents through a reset)
+        if (core_resetn) begin
+            arp_accum_8x[wctx] <= arp_accum_nx;
+            arp_active_8x[wctx] <= arp_active_nx;
+            arp_speed_8x[wctx] <= arp_speed_nx;
+            attack_ctr_8x[wctx] <= attack_ctr_nx;
+            bass_flag_8x[wctx] <= bass_flag_nx;
+            brown_state_8x[wctx] <= brown_state_nx;
+            cur_custom_8x[wctx] <= cur_custom_nx;
+            cur_eff_8x[wctx] <= cur_eff_nx;
+            cur_note_idx_8x[wctx] <= cur_note_idx_nx;
+            cur_pitch_8x[wctx] <= cur_pitch_nx;
+            cur_vol_8x[wctx] <= cur_vol_nx;
+            cur_wave_8x[wctx] <= cur_wave_nx;
+            damp_alpha_8x[wctx] <= damp_alpha_nx;
+            damp_state_8x[wctx] <= damp_state_nx;
+            detune_acc_8x[wctx] <= detune_acc_nx;
+            detune_inc_8x[wctx] <= detune_inc_nx;
+            eff_inc_8x[wctx] <= eff_inc_nx;
+            eff_vib_phase_8x[wctx] <= eff_vib_phase_nx;
+            eff_vol_8x[wctx] <= eff_vol_nx;
+            filt_buzz_8x[wctx] <= filt_buzz_nx;
+            filt_dampen_8x[wctx] <= filt_dampen_nx;
+            filt_detune_8x[wctx] <= filt_detune_nx;
+            filt_noiz_8x[wctx] <= filt_noiz_nx;
+            filt_reverb_8x[wctx] <= filt_reverb_nx;
+            is_waveform_inst_8x[wctx] <= is_waveform_inst_nx;
+            lfsr_8x[wctx] <= lfsr_nx;
+            lfsr_repeat_counter_8x[wctx] <= lfsr_repeat_counter_nx;
+            lfsr_sample_8x[wctx] <= lfsr_sample_nx;
+            loop_end_8x[wctx] <= loop_end_nx;
+            loop_start_8x[wctx] <= loop_start_nx;
+            next_group_pos_8x[wctx] <= next_group_pos_nx;
+            note_ctr_8x[wctx] <= note_ctr_nx;
+            note_idx_8x[wctx] <= note_idx_nx;
+            note_offset_8x[wctx] <= note_offset_nx;
+            notes_played_8x[wctx] <= notes_played_nx;
+            phase_acc_8x[wctx] <= phase_acc_nx;
+            prev_pitch_8x[wctx] <= prev_pitch_nx;
+            prev_vol_8x[wctx] <= prev_vol_nx;
+            release_ctr_8x[wctx] <= release_ctr_nx;
+            releasing_8x[wctx] <= releasing_nx;
+            rev_idx_8x[wctx] <= rev_idx_nx;
+            rev_idx_valid_8x[wctx] <= rev_idx_valid_nx;
+            sample_ctr_8x[wctx] <= sample_ctr_nx;
+            sfx_byte_sel_8x[wctx] <= sfx_byte_sel_nx;
+            sfx_data_8x[wctx] <= sfx_data_nx;
+            sfx_length_val_8x[wctx] <= sfx_length_val_nx;
+            speed_byte_8x[wctx] <= speed_byte_nx;
+        end else begin
+            speed_byte_8x[wctx] <= 8'd0;
+            bass_flag_8x[wctx] <= 1'b0;
+            is_waveform_inst_8x[wctx] <= 1'b0;
+            loop_start_8x[wctx] <= 6'd0;
+            loop_end_8x[wctx] <= 6'd0;
+            filt_noiz_8x[wctx] <= 1'b0;
+            filt_buzz_8x[wctx] <= 1'b0;
+            filt_detune_8x[wctx] <= 2'd0;
+            filt_reverb_8x[wctx] <= 2'd0;
+            filt_dampen_8x[wctx] <= 2'd0;
+            sfx_length_val_8x[wctx] <= 6'd0;
+            sample_ctr_8x[wctx] <= 8'd0;
+            note_ctr_8x[wctx] <= 8'd0;
+            note_idx_8x[wctx] <= 6'd0;
+            phase_acc_8x[wctx] <= 0;
+            detune_acc_8x[wctx] <= 0;
+            cur_note_idx_8x[wctx] <= 6'd0;
+            cur_pitch_8x[wctx] <= 6'd0;
+            cur_wave_8x[wctx] <= 3'd0;
+            cur_vol_8x[wctx] <= 3'd0;
+            cur_eff_8x[wctx] <= 3'd0;
+            cur_custom_8x[wctx] <= 1'b0;
+            prev_pitch_8x[wctx] <= 6'd0;
+            prev_vol_8x[wctx] <= 3'd0;
+            note_offset_8x[wctx] <= 0;
+            attack_ctr_8x[wctx] <= {ATK_REL_BITS{1'b1}};
+            release_ctr_8x[wctx] <= {ATK_REL_BITS{1'd1}};
+            releasing_8x[wctx] <= 1'b0;
+            arp_active_8x[wctx] <= 1'b0;
+            arp_accum_8x[wctx] <= 3'd0;
+            next_group_pos_8x[wctx] <= 2'd0;
+            arp_speed_8x[wctx] <= 8'd0;
+            eff_vib_phase_8x[wctx] <= 0;
+            lfsr_8x[wctx] <= 16'hACE1;  // Non-zero seed
+            brown_state_8x[wctx] <= 0;
+            lfsr_repeat_counter_8x[wctx] <= 6'd0;
+            lfsr_sample_8x[wctx] <= 0;
+            damp_alpha_8x[wctx] <= 0;
+            damp_state_8x[wctx] <= 0;
+            rev_idx_8x[wctx] <= 9'd0;
+            rev_idx_valid_8x[wctx] <= 9'd0;
+        end
     end
 end
 
