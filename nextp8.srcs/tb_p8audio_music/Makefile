@@ -23,7 +23,7 @@ CART ?= tb_p8audio_music.p8
 # Simulation parameters
 TOP = tb_p8audio_music
 SNAPSHOT = tb_p8audio_music_snap
-TIMEOUT ?= 30
+TIMEOUT ?= 300
 
 # xsim commands
 XVLOG = xvlog

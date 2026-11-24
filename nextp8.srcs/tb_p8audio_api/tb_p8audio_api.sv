@@ -13,6 +13,12 @@ module tb_p8audio_api;
 
     always #4 clk_sys = ~clk_sys;
     always #7 clk_pcm_8x = ~clk_pcm_8x;
+    // p8audio's SFX core runs on clk_pcm_16x, stepping on the edges where pcm_8x_ce
+    // is set; those coincide with the rising edges of clk_pcm_8x.
+    reg clk_pcm_16x = 1'b1;
+    always #3.5 clk_pcm_16x = ~clk_pcm_16x;
+    reg pcm_8x_ce = 1'b1;
+    always @(posedge clk_pcm_16x) pcm_8x_ce <= ~pcm_8x_ce;
 
     reg [1:0] pcm_div_counter = 2'd0;
     always @(posedge clk_pcm_8x or negedge resetn) begin
@@ -114,7 +120,7 @@ module tb_p8audio_api;
     // DUT: p8audio
     //====================
     p8audio dut (
-        .mclk(clk_sys), .clk_pcm(clk_pcm), .clk_pcm_8x(clk_pcm_8x),
+        .mclk(clk_sys), .clk_pcm(clk_pcm), .clk_pcm_16x(clk_pcm_16x), .pcm_8x_ce(pcm_8x_ce),
         .resetn_sys(resetn_sys_q), .resetn_pcm(resetn_pcm_q), .resetn_pcm_8x(resetn_pcm_8x_q),
         .address(address), .din(din), .dout(dout), .nUDS(nUDS), .nLDS(nLDS), .write_en(write_en), .read_en(read_en),
         .pcm_out(pcm_out),

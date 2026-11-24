@@ -49,6 +49,12 @@ module tb_waveform_gen;
     // Generate clocks (not critical for this test, but needed for module)
     always #15 clk_sys = ~clk_sys;         // 33 MHz
     always #2.835 clk_pcm_8x = ~clk_pcm_8x; // ~176.4 MHz
+    // p8audio's SFX core runs on clk_pcm_16x, stepping on the edges where pcm_8x_ce
+    // is set; those coincide with the rising edges of clk_pcm_8x.
+    reg clk_pcm_16x = 1'b1;
+    always #1.4175 clk_pcm_16x = ~clk_pcm_16x;
+    reg pcm_8x_ce = 1'b1;
+    always @(posedge clk_pcm_16x) pcm_8x_ce <= ~pcm_8x_ce;
 
     // Minimal DUT instantiation (we only need the waveform_gen task)
     // Most ports can be tied off since we're not running the full module
@@ -80,7 +86,7 @@ module tb_waveform_gen;
 
     p8sfx_core_mux dut (
         .clk_sys(clk_sys),
-        .clk_pcm_8x(clk_pcm_8x),
+        .clk_pcm_16x(clk_pcm_16x), .pcm_8x_ce(pcm_8x_ce),
         .resetn_sys(resetn),
         .resetn_pcm_8x(resetn),
         .run(1'b1),

@@ -17,16 +17,17 @@
 ## clk_sys edge, so these are synchronous to clk_sys and mclk.
 ## ============================================================================
 
-## clk_pcm_8x: fractional-N toggle, 138316448 / 2^32 x clk_sys toggles per
-## clk_sys cycle (~177.4 kHz). Each half period is 31 or 32 clk_sys cycles; the
+## clk_pcm_16x: fractional-N toggle, 275078780 / 2^32 x clk_sys toggles per
+## clk_sys cycle (~352.8 kHz). Each half period is 15 or 16 clk_sys cycles; the
 ## shorter one is used.
-create_generated_clock -name clk_pcm_8x \
-    -source [get_pins nextp8_inst/clk_pcm_8x_div_reg/C] -divide_by 62 \
-    [get_pins nextp8_inst/clk_pcm_8x_div_reg/Q]
+create_generated_clock -name clk_pcm_16x \
+    -source [get_pins nextp8_inst/clk_pcm_16x_div_reg/C] -divide_by 30 \
+    [get_pins nextp8_inst/clk_pcm_16x_div_reg/Q]
 
-## clk_pcm: toggles every 4 clk_pcm_8x cycles (clk_pcm_8x / 8, ~22.2 kHz)
+## clk_pcm: toggles every 4 pcm_8x_ce steps, i.e. every 8 clk_pcm_16x cycles
+## (clk_pcm_16x / 16, ~22.05 kHz)
 create_generated_clock -name clk_pcm \
-    -source [get_pins nextp8_inst/clk_pcm_div_reg/C] -divide_by 8 \
+    -source [get_pins nextp8_inst/clk_pcm_div_reg/C] -divide_by 16 \
     [get_pins nextp8_inst/clk_pcm_div_reg/Q]
 
 ## joy_clock: toggles every 65536 clk_sys cycles (clk_sys / 131072, ~84 Hz)
@@ -43,14 +44,14 @@ create_generated_clock -name joy_clock \
 ## Asynchronous (crossings go through synchronizers in RTL):
 ##   PLL1 <-> PLL2             related on paper (PLL2 is fed from PLL1), but the periods have
 ##                             no usable common edge (mclk/clk_video edges can be 0.77 ns apart)
-##   clk_pcm_8x / clk_pcm      audio clock family: synchronous to each other (exactly 8:1),
+##   clk_pcm_16x / clk_pcm     audio clock family: synchronous to each other (exactly 16:1),
 ##                             asynchronous to everything else by design. That they are
 ##                             currently divided down from clk_sys is an implementation
 ##                             detail the RTL must not rely on.
 ##   joy_clock                 period too long for Vivado to expand against other clocks
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins {nextp8_inst/pll/clk_out1 nextp8_inst/pll/clk_out3}]] \
-    -group [get_clocks {clk_pcm_8x clk_pcm}] \
+    -group [get_clocks {clk_pcm_16x clk_pcm}] \
     -group [get_clocks joy_clock] \
     -group [get_clocks -include_generated_clocks -of_objects [get_pins {nextp8_inst/pl2/clk_out1 nextp8_inst/pl2/clk_out2 nextp8_inst/pl2/clk_out3}]]
 
@@ -155,11 +156,11 @@ set_false_path -to   [get_ports {joysel_o keyb_row_o[*] esp_tx_o sd_cs0_n_o sd_c
 ## checked by hand; the waivers stop report_cdc listing them, so that any new crossing
 ## stands out.
 
-## Audio SFX load handshake (mclk -> clk_pcm_8x). The SFX header, request and note data
+## Audio SFX load handshake (mclk -> clk_pcm_16x). The SFX header, request and note data
 ## are written on the mclk side, then load_done is toggled through a synchronizer. The
-## clk_pcm_8x side only uses the data (or decodes is_waveform_inst from it) while
+## clk_pcm_16x side only uses the data (or decodes is_waveform_inst from it) while
 ## handling the synchronized load_done strobe, by which time it has been stable for
-## several clk_pcm_8x cycles.
+## several clk_pcm_16x cycles.
 create_waiver -type CDC -id {CDC-1} -user nextp8 \
     -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && (NAME =~ *_sys_8x_reg* || NAME =~ *_req_8x_reg* || NAME =~ *sfx_notes_reg*)}] -filter {IS_CLOCK}] \
     -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL && (NAME =~ *_8x_reg* || NAME =~ *pcm_state_reg* || NAME =~ *stat_sfx_index_reg*)}] -filter {DIRECTION == IN && !IS_CLOCK}] \
@@ -169,7 +170,7 @@ create_waiver -type CDC -id {CDC-15} -user nextp8 \
     -to   [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/* && IS_SEQUENTIAL && (NAME =~ *_8x_reg* || NAME =~ *pcm_state_reg* || NAME =~ *stat_sfx_index_reg*)}] -filter {DIRECTION == IN && !IS_CLOCK}] \
     -description {Load handshake: data stable, consumed only on the synchronized load_done strobe}
 
-## Custom instrument load (clk_pcm_8x -> mclk): the wave ID is held until the request
+## Custom instrument load (clk_pcm_16x -> mclk): the wave ID is held until the request
 ## toggle has passed through its synchronizer and been acted on.
 create_waiver -type CDC -id {CDC-17} -user nextp8 \
     -from [get_pins -of [get_cells -hier -filter {NAME =~ nextp8_inst/p8audio_inst/core_mux_inst/custom_load_wave_pcm_reg*}] -filter {IS_CLOCK}] \
@@ -209,6 +210,6 @@ create_waiver -type CDC -id {CDC-1} -user nextp8 \
 
 ## Clock divider toggle registers: Q is the generated clock source and also feeds back to D.
 create_waiver -type CDC -id {CDC-1} -user nextp8 \
-    -from [get_pins {nextp8_inst/clk_pcm_8x_div_reg/Q nextp8_inst/joy_clk_toggle_reg/Q}] \
-    -to   [get_pins {nextp8_inst/clk_pcm_8x_div_reg/D nextp8_inst/joy_clk_toggle_reg/D}] \
+    -from [get_pins {nextp8_inst/clk_pcm_16x_div_reg/Q nextp8_inst/joy_clk_toggle_reg/Q}] \
+    -to   [get_pins {nextp8_inst/clk_pcm_16x_div_reg/D nextp8_inst/joy_clk_toggle_reg/D}] \
     -description {Divider register feeding itself; the clock source pin is not a crossing}

@@ -705,10 +705,11 @@ p8audio #(.PCM_WID(P8_PCM_WID)) p8audio_inst (
     // Clock and reset
     .mclk       (mclk),
     .clk_pcm    (clk_pcm),          // 22.05 kHz sample clock (proper clock)
-    .clk_pcm_8x (clk_pcm_8x),       // 176.4 kHz time-mux clock (proper clock)
+    .clk_pcm_16x(clk_pcm_16x),      // 352.8 kHz SFX core clock (proper clock)
+    .pcm_8x_ce  (pcm_8x_ce),        // clk_pcm_16x: alternate edges, the 176.4 kHz time-mux steps
     .resetn_sys     (~reset_mclk_q),    // Synchronized reset for mclk domain
     .resetn_pcm     (~reset_pcm_q),     // Synchronized reset for clk_pcm domain
-    .resetn_pcm_8x  (~reset_pcm_8x_q),  // Synchronized reset for clk_pcm_8x domain
+    .resetn_pcm_8x  (~reset_pcm_8x_q),  // Synchronized reset, changes only on pcm_8x_ce edges
 
     // MMIO interface
     .address    (p8audio_address),
@@ -1253,56 +1254,76 @@ assign cpu_ipl = { 1'b1, !vsync_irq, 1'b1 };
 // -------------------------------------------------------------------------
 // ---------------------- Audio Subsystem Clocks ----------------------------
 // -------------------------------------------------------------------------
-// Generate 176.4 kHz (clk_pcm_8x) from clk_sys (50 MHz * 26 / 118 = 11.0169491525 MHz)
+// Generate 352.8 kHz (clk_pcm_16x) from clk_sys (50 MHz * 26 / 118 = 11.0169491525 MHz)
 // using a fractional-N divider
 // For a toggled clock: need 2x target frequency for toggle rate
-// Required toggle rate: 352,800 / 11,016,949.15 = 0.0320234
-// Phase increment: 0.0320234 × 2^32 = 137,539,390
+// Required toggle rate: 705,600 / 11,016,949.15 = 0.0640468
+// Phase increment: 0.0640468 × 2^32 = 275,078,780 (twice the 176.4 kHz increment,
+// 137,539,390, so every other rising edge falls on the clk_sys cycle where a
+// 176.4 kHz clock made the same way would rise)
+//
+// The audio time-multiplexing steps at 176.4 kHz: logic on clk_pcm_16x steps on
+// the edges where pcm_8x_ce is set. The SFX core uses the edges between them to
+// compute each context's base waveform sample with the same waveform generator
+// as its detune sample.
 
-reg [31:0] clk_pcm_8x_phase;
-reg clk_pcm_8x_pulse;
-reg clk_pcm_8x_div;
+reg [31:0] clk_pcm_16x_phase;
+reg clk_pcm_16x_pulse;
+reg clk_pcm_16x_div;
 
 always @(posedge clk_sys)
 begin
     if (reset) begin
-        clk_pcm_8x_phase <= 32'd0;
-        clk_pcm_8x_pulse <= 1'b0;
-        clk_pcm_8x_div <= 1'b0;
+        clk_pcm_16x_phase <= 32'd0;
+        clk_pcm_16x_pulse <= 1'b0;
+        // High in reset, so the first rising edge is at the 2nd overflow: the
+        // rising edges are then the even overflows, and every other one of
+        // them (the enabled ones, see pcm_8x_ce) is an odd overflow of the
+        // 176.4 kHz accumulator, where a clock reset low would rise.
+        clk_pcm_16x_div <= 1'b1;
     end else begin
         // Add fractional increment, pulse on overflow
-        // Toggle rate = 2x desired clock frequency (352.8 kHz for 176.4 kHz clock)
-        {clk_pcm_8x_pulse, clk_pcm_8x_phase} <= {1'b0, clk_pcm_8x_phase} + 33'd137539390;
+        // Toggle rate = 2x desired clock frequency (705.6 kHz for 352.8 kHz clock)
+        {clk_pcm_16x_pulse, clk_pcm_16x_phase} <= {1'b0, clk_pcm_16x_phase} + 33'd275078780;
 
-        // Toggle clk_pcm_8x_div to create proper 50% duty cycle clock
-        if (clk_pcm_8x_pulse) begin
-            clk_pcm_8x_div <= ~clk_pcm_8x_div;
+        // Toggle clk_pcm_16x_div to create proper 50% duty cycle clock
+        if (clk_pcm_16x_pulse) begin
+            clk_pcm_16x_div <= ~clk_pcm_16x_div;
         end
     end
 end
 
-// Route clk_pcm_8x through global clock buffer
-wire clk_pcm_8x;
-BUFG BUFG_clk_pcm_8x (.I(clk_pcm_8x_div), .O(clk_pcm_8x));
+// Route clk_pcm_16x through global clock buffer
+wire clk_pcm_16x;
+BUFG BUFG_clk_pcm_16x (.I(clk_pcm_16x_div), .O(clk_pcm_16x));
 
-// Reset synchronizer for clk_pcm_8x domain (async reset from clk_sys)
+// 176.4 kHz step enable: set on alternate clk_pcm_16x edges, starting with the
+// first edge after reset
+reg pcm_8x_ce = 1'b1;
+always @(posedge clk_pcm_16x or posedge reset)
+    if (reset)
+        pcm_8x_ce <= 1'b1;
+    else
+        pcm_8x_ce <= ~pcm_8x_ce;
+
+// Reset synchronizer for the pcm_8x_ce steps (async reset from clk_sys)
 (* ASYNC_REG = "TRUE" *) reg reset_pcm_8x_d = 1'b1, reset_pcm_8x_q = 1'b1;
 
-// Derive clk_pcm from clk_pcm_8x at 1:8 ratio (22.05 kHz from 176.4 kHz)
-// For toggled clock: need to toggle every 4 cycles to get 1:8 frequency division
+// Derive clk_pcm from the pcm_8x_ce steps at 1:8 ratio (22.05 kHz from 176.4 kHz)
+// For toggled clock: need to toggle every 4 steps to get 1:8 frequency division
 reg [1:0] clk_pcm_div_counter;
 reg clk_pcm_div;
 
-always @(posedge clk_pcm_8x )
-begin
+always @(posedge clk_pcm_16x)
+if (pcm_8x_ce) begin
     if (reset_pcm_8x_q) begin
         clk_pcm_div_counter <= 2'd0;
         clk_pcm_div <= 1'b0;
     end else begin
         clk_pcm_div_counter <= clk_pcm_div_counter + 2'd1;
 
-        // Toggle every 4 clk_pcm_8x cycles (when 2-bit counter wraps)
-        // This creates 1:8 frequency division (4 toggles = 8 clk_pcm_8x edges)
+        // Toggle every 4 steps (when 2-bit counter wraps)
+        // This creates 1:8 frequency division (4 toggles = 8 steps)
         if (clk_pcm_div_counter == 2'd3) begin
             clk_pcm_div <= ~clk_pcm_div;
         end
@@ -1329,12 +1350,12 @@ always @(posedge clk_pcm or posedge reset) begin
     end
 end
 
-// Reset synchronizer for clk_pcm_8x domain (async reset from clk_sys)
-always @(posedge clk_pcm_8x or posedge reset) begin
+// Reset synchronizer for the pcm_8x_ce steps (async reset from clk_sys)
+always @(posedge clk_pcm_16x or posedge reset) begin
     if (reset) begin
         reset_pcm_8x_d <= 1'b1;
         reset_pcm_8x_q <= 1'b1;
-    end else begin
+    end else if (pcm_8x_ce) begin
         reset_pcm_8x_d <= 1'b0;
         reset_pcm_8x_q <= reset_pcm_8x_d;
     end

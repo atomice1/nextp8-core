@@ -3,7 +3,10 @@
 // Time-multiplexed SFX/waveform generator core
 // 8x context switching: 4 voices x 2 instruments (MAIN + CUSTOM)
 //
-// Clock: clk_pcm_8x (176.4 kHz) for 8-way time division multiplexing
+// Clock: clk_pcm_16x (352.8 kHz) with pcm_8x_ce on every other edge: the enabled
+//        edges (176.4 kHz) step the 8-way time division multiplexing, and the
+//        edges between them compute the base waveform sample for the next
+//        context, so one waveform generator serves both base and detune
 //        clk_sys (nominally 33 MHz) for DMA and control
 //
 // Copyright (C) 2025-2026 Chris January
@@ -30,9 +33,10 @@ module p8sfx_core_mux #(
 ) (
     // Clocks & Reset
     input         clk_sys,                    // System clock for DMA (33 MHz)
-    input         clk_pcm_8x,                 // 8x PCM sample clock (176.4 kHz)
+    input         clk_pcm_16x,                // 16x PCM sample clock (352.8 kHz)
+    input         pcm_8x_ce,                  // clk_pcm_16x: high on alternate edges (176.4 kHz)
     input         resetn_sys,                 // Active-low reset synchronized to clk_sys
-    input         resetn_pcm_8x,              // Active-low reset synchronized to clk_pcm_8x
+    input         resetn_pcm_8x,              // Active-low reset, changes only on pcm_8x_ce edges
 
     // Control (clk_sys domain)
     input         run,                        // clk_sys: Global run enable
@@ -46,11 +50,11 @@ module p8sfx_core_mux #(
     input  [3:0]  force_stop,                 // clk_sys: 1-cycle pulse to hard stop
     input  [3:0]  force_release,              // clk_sys: 1-cycle pulse to release from looping
 
-    // Status outputs per MAIN context (clk_pcm_8x domain)
-    output wire [3:0] voice_busy,             // clk_pcm_8x: High while each MAIN context is playing
-    output reg [3:0]  sfx_done,               // clk_pcm_8x: 1-cycle pulse when SFX completes
-    output reg [3:0]  sfx_pass_done,          // clk_pcm_8x: 1-cycle pulse when 32 notes have been played
-    output reg [3:0]  looping,                // clk_pcm_8x: Loop status per MAIN context
+    // Status outputs per MAIN context (clk_pcm_16x domain)
+    output wire [3:0] voice_busy,             // clk_pcm_16x: High while each MAIN context is playing
+    output reg [3:0]  sfx_done,               // clk_pcm_16x: 1-cycle pulse when SFX completes
+    output reg [3:0]  sfx_pass_done,          // clk_pcm_16x: 1-cycle pulse when 32 notes have been played
+    output reg [3:0]  looping,                // clk_pcm_16x: Loop status per MAIN context
 
     // DMA client (clk_sys domain) - shared across all contexts
     output reg [30:0] dma_addr,               // clk_sys: DMA address (word address)
@@ -58,12 +62,12 @@ module p8sfx_core_mux #(
     input      [15:0] dma_rdata,              // clk_sys: DMA read data
     input             dma_ack,                // clk_sys: DMA acknowledge
 
-    // PCM output (clk_pcm_8x domain) - 4 MAIN contexts (contexts 1,3,5,7)
-    output reg signed [PCM_WID-1:0] pcm_out [0:3],    // clk_pcm_8x: PCM output per MAIN context
+    // PCM output (clk_pcm_16x domain) - 4 MAIN contexts (contexts 1,3,5,7)
+    output reg signed [PCM_WID-1:0] pcm_out [0:3],    // clk_pcm_16x: PCM output per MAIN context
 
-    // Status exports per MAIN context (clk_pcm_8x domain)
-    output reg [5:0] stat_sfx_index [0:3],    // clk_pcm_8x: Current SFX index per MAIN context
-    output reg [5:0] stat_note_index [0:3],   // clk_pcm_8x: Current note index per MAIN context
+    // Status exports per MAIN context (clk_pcm_16x domain)
+    output reg [5:0] stat_sfx_index [0:3],    // clk_pcm_16x: Current SFX index per MAIN context
+    output reg [5:0] stat_note_index [0:3],   // clk_pcm_16x: Current note index per MAIN context
 
     // Hardware FX bytes (clk_sys domain inputs, CDC'd internally)
     input [7:0] hwfx_5f40, hwfx_5f41, hwfx_5f42, hwfx_5f43
@@ -335,7 +339,7 @@ localparam L_SCAN = 3'd3;
 //==============================================================
 // Context Rotation
 //==============================================================
-reg [2:0] ctx_idx;  // clk_pcm_8x: Current context being processed (0-7)
+reg [2:0] ctx_idx;  // clk_pcm_16x: Current context being processed (0-7)
 
 // Context mapping functions
 function [1:0] voice_from_ctx;
@@ -376,7 +380,7 @@ endfunction
 
 reg clock_toggle; // Clock toggle for HWFX half-clock-rate
 
-always @(posedge clk_pcm_8x) begin
+always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
     if (!resetn_pcm_8x) begin
         ctx_idx <= 3'd0;
         // Reset clock cycle toggle for HWFX processing
@@ -399,7 +403,7 @@ wire [1:0] voice_idx = ctx_idx[2:1];  // Voice number (0-3) derived from context
 // Per-context SFX note cache (32 notes × 16-bit per context)
 // Merged into single distributed RAM: 256 entries (8 contexts × 32 notes) = 4096 bits
 // Address format: {ctx_idx[2:0], note_addr[4:0]} = 8 bits total
-(* ram_style = "block" *) reg [15:0] sfx_notes [0:255];  // clk_sys(W)/clk_pcm_8x(R)
+(* ram_style = "block" *) reg [15:0] sfx_notes [0:255];  // clk_sys(W)/clk_pcm_16x(R)
 // Each entry contains 2 bytes: [15:8] = note_byte1, [7:0] = note_byte0
 
 // Per-context reverb delay lines - flattened single array for block RAM inference
@@ -435,12 +439,12 @@ reg signed [PCM_WID-1:0] custom_pcm_out [0:3];  // PCM output per CUSTOM context
 //==============================================================
 // Explicit State Machine Registers
 //==============================================================
-// clk_pcm_8x domain states
+// clk_pcm_16x domain states
 localparam [1:0] PCM_IDLE     = 2'd0;  // Inactive, no SFX loaded
 localparam [1:0] PCM_WARM_UP  = 2'd1;  // Warming up - decode first note
 localparam [1:0] PCM_PLAYING  = 2'd2;  // Active playback
 
-reg [1:0] pcm_state [0:7];  // Per-context state in clk_pcm_8x domain
+reg [1:0] pcm_state [0:7];  // Per-context state in clk_pcm_16x domain
 
 reg [5:0] sfx_length_val_8x [0:7]; // notes to play, 0-63 (0 = no limit)
 reg [5:0] note_idx_8x [0:7];     // 0-32
@@ -500,6 +504,11 @@ reg [DAMP_WID-1:0] damp_alpha_8x [0:7];
 reg [9:0] rev_idx_8x [0:7];         // 0-(REVERB_TAPS-1) - current write position
 reg [9:0] rev_idx_valid_8x [0:7];   // 0-(REVERB_TAPS-1) - number of valid delay line samples
 
+// Waveform generator output, and the base sample held for the context of the
+// next enabled clk_pcm_16x edge (see the main clk_pcm_16x block)
+reg signed [SAMP_WID-1:0] wf_sample;       // procedural temporary
+reg signed [SAMP_WID-1:0] wf_base_sample;
+
 // Reverb read data register (shared, updated per context)
 reg signed [SAMP_WID-1:0] reverb_rdata;
 
@@ -520,7 +529,7 @@ reg [7:0] hwfx_5f43_sys;
 (* ASYNC_REG = "TRUE" *) reg [7:0] hwfx_5f43_pcm;       // CDC stage 1
 (* ASYNC_REG = "TRUE" *) reg [7:0] hwfx_5f43_pcm_q;     // CDC stage 2
 
-// Custom instrument load request CDC (clk_pcm_8x -> clk_sys)
+// Custom instrument load request CDC (clk_pcm_16x -> clk_sys)
 // Use per-voice toggles to handle multiple simultaneous requests
 // Only MAIN contexts (1,3,5,7) can request, loading into CUSTOM contexts (0,2,4,6)
 reg [3:0] custom_load_toggle_pcm;         // One bit per voice (0-3)
@@ -551,7 +560,7 @@ wire [1:0] filt_dampen = filt_dampen_8x[ctx_idx];
 // must come straight from a register: decoding pcm_state combinationally in
 // front of the synchronizer could let a glitch be captured.
 reg [3:0] voice_busy_r;
-always @(posedge clk_pcm_8x) begin
+always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
     if (!resetn_pcm_8x)
         voice_busy_r <= 4'b0000;
     else
@@ -833,7 +842,7 @@ reg [7:0] force_release_toggle_sys;
 // Per-context load request parameters (captured on play_strobe)
 reg [5:0]  sfx_index_req_8x [0:7];   // clk_sys: Requested SFX index per context
 reg [5:0]  sfx_offset_req_8x [0:7];  // clk_sys: Requested note offset per context
-reg [15:0] sfx_length_req_8x [0:7];  // clk_sys[W], clk_pcm_8x[R]: Requested note length per context
+reg [15:0] sfx_length_req_8x [0:7];  // clk_sys[W], clk_pcm_16x[R]: Requested note length per context
 
 // DMA arbiter state
 reg [2:0] dma_state;             // clk_sys: L_IDLE, L_START_LOAD, L_LOAD, L_SCAN
@@ -892,7 +901,7 @@ always @(posedge clk_sys) begin
             end
         end
 
-        // Handle custom instrument load requests from clk_pcm_8x
+        // Handle custom instrument load requests from clk_pcm_16x
         // Check the 4 voices, loading into their paired CUSTOM contexts (0,2,4,6)
         for (i=0; i<4; i=i+1) begin
             if (custom_load_toggle_sys_q[i] != custom_load_toggle_sys_prev[i]) begin
@@ -1061,10 +1070,10 @@ always @(posedge clk_sys) begin
 end
 
 //==============================================================
-// CDC: clk_sys -> clk_pcm_8x
+// CDC: clk_sys -> clk_pcm_16x
 //==============================================================
 
-// Toggle synchronizers and sticky flags(clk_pcm_8x domain)
+// Toggle synchronizers and sticky flags(clk_pcm_16x domain)
 // Each toggle goes through a 2-flop synchronizer (stage 1, stage 2); a third,
 // ordinary register holds the previous stage-2 value for edge detection, so
 // the possibly-metastable stage 1 never feeds logic.
@@ -1084,10 +1093,10 @@ reg [7:0] force_stop_pcm_sticky;  // Sticky flags for force_stop (persist until 
 reg [7:0] force_release_toggle_pcm_prev;                        // edge detect
 reg [7:0] force_release_pcm_sticky;  // Sticky flags for force_release (persist until cleared)
 
-// Global run enable (clk_sys -> clk_pcm_8x)
+// Global run enable (clk_sys -> clk_pcm_16x)
 (* ASYNC_REG = "TRUE" *) reg run_pcm_d, run_pcm_q;
 
-// HWFX synchronizers (clk_sys -> clk_pcm_8x)
+// HWFX synchronizers (clk_sys -> clk_pcm_16x)
 always @(posedge clk_sys) begin
     if (!resetn_sys) begin
         hwfx_5f40_sys <= 8'd0;
@@ -1115,8 +1124,8 @@ always @(posedge clk_sys) begin
     end
 end
 
-// Synchronize to clk_pcm_8x and detect edges
-always @(posedge clk_pcm_8x) begin
+// Synchronize to clk_pcm_16x and detect edges
+always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
     if (!resetn_pcm_8x) begin
         load_done_toggle_pcm <= 8'd0;
         load_done_toggle_pcm_q <= 8'd0;
@@ -1148,7 +1157,7 @@ always @(posedge clk_pcm_8x) begin
     end
 end
 
-always @(posedge clk_pcm_8x) begin
+always @(posedge clk_pcm_16x) if (pcm_8x_ce) begin
     if (!resetn_pcm_8x) begin
         hwfx_5f40_pcm <= 8'd0;
         hwfx_5f40_pcm_q <= 8'd0;
@@ -1176,7 +1185,7 @@ wire [7:0] force_release_strobe = force_release_toggle_pcm_q ^ force_release_tog
 wire [7:0] load_done_strobe = load_done_toggle_pcm_q ^ load_done_toggle_pcm_prev;
 
 //==============================================================
-// Load Done Handler Task (clk_pcm_8x domain)
+// Load Done Handler Task (clk_pcm_16x domain)
 //==============================================================
 // Handle DMA load completion in IDLE state
 task load_done;
@@ -1246,7 +1255,7 @@ task load_done;
 endtask
 
 //==============================================================
-// DSP Effects & Pitch Calculation (clk_pcm_8x domain)
+// DSP Effects & Pitch Calculation (clk_pcm_16x domain)
 //==============================================================
 task calculate_eff_inc;
     reg [INC_WID-1:0] base_inc;                // Base phase increment
@@ -1398,7 +1407,7 @@ task calculate_eff_vol;
 endtask
 
 //==============================================================
-// Per-Context Note Timing & Processing (clk_pcm_8x domain)
+// Per-Context Note Timing & Processing (clk_pcm_16x domain)
 //==============================================================
 // Decode note task (sets current note parameters from RAM data)
 task decode_current_note;
@@ -1994,11 +2003,11 @@ task generate_waveform_sample;
         end else if (cur_custom && is_main_context(ctx_idx)) begin
             sample_out = custom_pcm_out[voice_idx];
         end else begin
-            waveform_gen(phase_acc, base_sample);
+            base_sample = wf_base_sample;
 
             // Generate detune waveform sample if needed
             if (filt_detune != 2'd0 && cur_wave != 3'd6) begin
-                waveform_gen(detune_acc, detune_sample);
+                detune_sample = wf_sample;
                 // Mix base + (detune>>1) with saturation
                 sat_temp = $signed({base_sample[SAMP_WID-1], base_sample}) + ($signed({detune_sample[SAMP_WID-1], detune_sample}) >>> 1);
                 if (sat_temp > SAMP_MAX) sample_out = SAMP_MAX[SAMP_WID-1:0];
@@ -2163,244 +2172,256 @@ assign is_one_sample_before_arp_note_tick = (sample_ctr == NOTE_TICK_DIV - 1) &&
 assign should_check_arpeggio_effect = !is_waveform_inst && is_two_samples_before_main_note_tick;
 assign should_decode_note = !is_waveform_inst && ((!arp_active && is_one_sample_before_main_note_tick) || is_one_sample_before_arp_note_tick);
 
-always @(posedge clk_pcm_8x) begin
-    if (!resetn_pcm_8x) begin
-        // Reset control signals
-        sfx_done <= 4'd0;
-        force_stop_pcm_sticky <= 8'd0;
-        force_release_pcm_sticky <= 8'd0;
-        load_done_pcm_sticky <= 8'd0;
+// One waveform generator serves both samples of each context: on the edge
+// before a context's enabled edge it produces the base sample (from phase_acc),
+// which is held in wf_base_sample, and on the enabled edge it produces the
+// detune sample (from detune_acc). It reads only registered context state,
+// which changes only on enabled edges, so both are the samples the enabled edge
+// would have computed itself.
+always @(posedge clk_pcm_16x) begin
+    waveform_gen(pcm_8x_ce ? detune_acc : phase_acc, wf_sample);
+    if (!pcm_8x_ce)
+        wf_base_sample <= wf_sample;
 
-        // Reset all contexts
-        for (i=0; i<8; i=i+1) begin
-            pcm_state[i] <= PCM_IDLE;
-            speed_byte_8x[i] <= 8'd0;
-            bass_flag_8x[i] <= 1'b0;
-            is_waveform_inst_8x[i] <= 1'b0;
-            loop_start_8x[i] <= 6'd0;
-            loop_end_8x[i] <= 6'd0;
-            filt_noiz_8x[i] <= 1'b0;
-            filt_buzz_8x[i] <= 1'b0;
-            filt_detune_8x[i] <= 2'd0;
-            filt_reverb_8x[i] <= 2'd0;
-            filt_dampen_8x[i] <= 2'd0;
-            sfx_length_val_8x[i] <= 6'd0;
-            sample_ctr_8x[i] <= 8'd0;
-            note_ctr_8x[i] <= 8'd0;
-            note_idx_8x[i] <= 6'd0;
-            phase_acc_8x[i] <= 0;
-            detune_acc_8x[i] <= 0;
-            // Initialize all other per-context registers
-            cur_note_idx_8x[i] <= 6'd0;
-            cur_pitch_8x[i] <= 6'd0;
-            cur_wave_8x[i] <= 3'd0;
-            cur_vol_8x[i] <= 3'd0;
-            cur_eff_8x[i] <= 3'd0;
-            cur_custom_8x[i] <= 1'b0;
-            prev_pitch_8x[i] <= 6'd0;
-            prev_vol_8x[i] <= 3'd0;
-            note_offset_8x[i] <= 0;
-            attack_ctr_8x[i] <= {ATK_REL_BITS{1'b1}};
-            release_ctr_8x[i] <= {ATK_REL_BITS{1'd1}};
-            releasing_8x[i] <= 1'b0;
-            arp_active_8x[i] <= 1'b0;
-            arp_accum_8x[i] <= 3'd0;
-            next_group_pos_8x[i] <= 2'd0;
-            arp_speed_8x[i] <= 8'd0;
-            eff_vib_phase_8x[i] <= 0;
-            lfsr_8x[i] <= 16'hACE1;  // Non-zero seed
-            brown_state_8x[i] <= 0;
-            lfsr_repeat_counter_8x[i] <= 6'd0;
-            lfsr_sample_8x[i] <= 0;
-            damp_alpha_8x[i] <= 0;
-            damp_state_8x[i] <= 0;
-            rev_idx_8x[i] <= 9'd0;
-            rev_idx_valid_8x[i] <= 9'd0;
-        end
-        // Reset main voice output arrays
-        for (i=0; i<4; i=i+1) begin
-            looping[i] <= 1'b0;
-            sfx_pass_done[i] <= 1'b0;
-            pcm_out[i] <= 0;
-            custom_pcm_out[i] <= 0;
-            custom_load_wave_pcm[i] <= 3'd0;
-        end
-        custom_load_toggle_pcm <= 4'd0;
-    end else begin
-        // Clear sfx_done pulses (will be set again if needed in FSM)
-        sfx_done <= 4'd0;
+    if (pcm_8x_ce) begin
+        if (!resetn_pcm_8x) begin
+            // Reset control signals
+            sfx_done <= 4'd0;
+            force_stop_pcm_sticky <= 8'd0;
+            force_release_pcm_sticky <= 8'd0;
+            load_done_pcm_sticky <= 8'd0;
 
-        // sfx_pass_done: high when voice has played through all 32 notes
-        if (is_main_context(ctx_idx)) begin
-            sfx_pass_done[voice_idx] <= (pcm_state[ctx_idx] == PCM_PLAYING) &&
-                                        (notes_played_8x[ctx_idx] >= 6'd32);
-        end
-
-        // Set sticky flags on edge detection for ALL contexts
-        force_stop_pcm_sticky <= force_stop_pcm_sticky | force_stop_strobe;
-        force_release_pcm_sticky <= force_release_pcm_sticky | force_release_strobe;
-        load_done_pcm_sticky <= load_done_pcm_sticky | load_done_strobe;
-
-        // Clear PCM outputs for current context
-        if (is_main_context(ctx_idx)) begin
-            pcm_out[voice_idx] <= 0;
+            // Reset all contexts
+            for (i=0; i<8; i=i+1) begin
+                pcm_state[i] <= PCM_IDLE;
+                speed_byte_8x[i] <= 8'd0;
+                bass_flag_8x[i] <= 1'b0;
+                is_waveform_inst_8x[i] <= 1'b0;
+                loop_start_8x[i] <= 6'd0;
+                loop_end_8x[i] <= 6'd0;
+                filt_noiz_8x[i] <= 1'b0;
+                filt_buzz_8x[i] <= 1'b0;
+                filt_detune_8x[i] <= 2'd0;
+                filt_reverb_8x[i] <= 2'd0;
+                filt_dampen_8x[i] <= 2'd0;
+                sfx_length_val_8x[i] <= 6'd0;
+                sample_ctr_8x[i] <= 8'd0;
+                note_ctr_8x[i] <= 8'd0;
+                note_idx_8x[i] <= 6'd0;
+                phase_acc_8x[i] <= 0;
+                detune_acc_8x[i] <= 0;
+                // Initialize all other per-context registers
+                cur_note_idx_8x[i] <= 6'd0;
+                cur_pitch_8x[i] <= 6'd0;
+                cur_wave_8x[i] <= 3'd0;
+                cur_vol_8x[i] <= 3'd0;
+                cur_eff_8x[i] <= 3'd0;
+                cur_custom_8x[i] <= 1'b0;
+                prev_pitch_8x[i] <= 6'd0;
+                prev_vol_8x[i] <= 3'd0;
+                note_offset_8x[i] <= 0;
+                attack_ctr_8x[i] <= {ATK_REL_BITS{1'b1}};
+                release_ctr_8x[i] <= {ATK_REL_BITS{1'd1}};
+                releasing_8x[i] <= 1'b0;
+                arp_active_8x[i] <= 1'b0;
+                arp_accum_8x[i] <= 3'd0;
+                next_group_pos_8x[i] <= 2'd0;
+                arp_speed_8x[i] <= 8'd0;
+                eff_vib_phase_8x[i] <= 0;
+                lfsr_8x[i] <= 16'hACE1;  // Non-zero seed
+                brown_state_8x[i] <= 0;
+                lfsr_repeat_counter_8x[i] <= 6'd0;
+                lfsr_sample_8x[i] <= 0;
+                damp_alpha_8x[i] <= 0;
+                damp_state_8x[i] <= 0;
+                rev_idx_8x[i] <= 9'd0;
+                rev_idx_valid_8x[i] <= 9'd0;
+            end
+            // Reset main voice output arrays
+            for (i=0; i<4; i=i+1) begin
+                looping[i] <= 1'b0;
+                sfx_pass_done[i] <= 1'b0;
+                pcm_out[i] <= 0;
+                custom_pcm_out[i] <= 0;
+                custom_load_wave_pcm[i] <= 3'd0;
+            end
+            custom_load_toggle_pcm <= 4'd0;
         end else begin
-            custom_pcm_out[voice_idx] <= 0;
-        end
+            // Clear sfx_done pulses (will be set again if needed in FSM)
+            sfx_done <= 4'd0;
 
-        if (run_pcm_q) begin
-            // State machine for current context
-            case (pcm_state[ctx_idx])
-                PCM_IDLE: begin
-                    // Wait for load completion
-                    if (load_done_pcm_sticky[ctx_idx]) begin
-                        load_done();  // Handle load completion - transitions to PCM_WARM_UP or PCM_PLAYING
-                        load_done_pcm_sticky[ctx_idx] <= 1'b0;
-                    end
+            // sfx_pass_done: high when voice has played through all 32 notes
+            if (is_main_context(ctx_idx)) begin
+                sfx_pass_done[voice_idx] <= (pcm_state[ctx_idx] == PCM_PLAYING) &&
+                                            (notes_played_8x[ctx_idx] >= 6'd32);
+            end
 
-                    // Clear force_stop if it arrives while idle (no effect)
-                    force_stop_pcm_sticky[ctx_idx] <= 1'b0;
-                    if (is_main_context(ctx_idx)) begin
-                        // When idle force the associated CUSTOM context to idle too.
-                        pcm_state[custom_from_main(ctx_idx)] <= PCM_IDLE;
-                    end
-                end
+            // Set sticky flags on edge detection for ALL contexts
+            force_stop_pcm_sticky <= force_stop_pcm_sticky | force_stop_strobe;
+            force_release_pcm_sticky <= force_release_pcm_sticky | force_release_strobe;
+            load_done_pcm_sticky <= load_done_pcm_sticky | load_done_strobe;
 
-                PCM_WARM_UP, PCM_PLAYING: begin
-                    // Active synthesis - process audio and handle transitions
+            // Clear PCM outputs for current context
+            if (is_main_context(ctx_idx)) begin
+                pcm_out[voice_idx] <= 0;
+            end else begin
+                custom_pcm_out[voice_idx] <= 0;
+            end
 
-                    // Handle force_stop (stop immediately)
-                    if (force_stop_pcm_sticky[ctx_idx]) begin
-                        pcm_state[ctx_idx] <= PCM_IDLE;
+            if (run_pcm_q) begin
+                // State machine for current context
+                case (pcm_state[ctx_idx])
+                    PCM_IDLE: begin
+                        // Wait for load completion
+                        if (load_done_pcm_sticky[ctx_idx]) begin
+                            load_done();  // Handle load completion - transitions to PCM_WARM_UP or PCM_PLAYING
+                            load_done_pcm_sticky[ctx_idx] <= 1'b0;
+                        end
+
+                        // Clear force_stop if it arrives while idle (no effect)
                         force_stop_pcm_sticky[ctx_idx] <= 1'b0;
                         if (is_main_context(ctx_idx)) begin
-                            sfx_done[voice_idx] <= 1'b1;
+                            // When idle force the associated CUSTOM context to idle too.
+                            pcm_state[custom_from_main(ctx_idx)] <= PCM_IDLE;
                         end
                     end
 
-                    // Handle force_release (disable looping, continue playing)
-                    else if (force_release_pcm_sticky[ctx_idx]) begin
-                        loop_end_8x[ctx_idx] <= loop_start_8x[ctx_idx];
-                        force_release_pcm_sticky[ctx_idx] <= 1'b0;
-                        // State remains unchanged
-                    end
+                    PCM_WARM_UP, PCM_PLAYING: begin
+                        // Active synthesis - process audio and handle transitions
 
-                    // HWFX processing: if voice_idx bit set in hwfx_5f40_val then skip every other clock cycle, otherwise process every clock cycle
-                    if (hwfx_5f40_val[{1'b1, voice_idx}] ? clock_toggle : 1'b1) begin
-                        // Advance note timing
-                        if (!is_waveform_inst) begin
-                            advance_note_timing();
+                        // Handle force_stop (stop immediately)
+                        if (force_stop_pcm_sticky[ctx_idx]) begin
+                            pcm_state[ctx_idx] <= PCM_IDLE;
+                            force_stop_pcm_sticky[ctx_idx] <= 1'b0;
+                            if (is_main_context(ctx_idx)) begin
+                                sfx_done[voice_idx] <= 1'b1;
+                            end
                         end
 
-                        // Tick one sample - DSP updates only during playing
-                        if (pcm_state[ctx_idx] == PCM_PLAYING) begin
-                            sample_tick();
+                        // Handle force_release (disable looping, continue playing)
+                        else if (force_release_pcm_sticky[ctx_idx]) begin
+                            loop_end_8x[ctx_idx] <= loop_start_8x[ctx_idx];
+                            force_release_pcm_sticky[ctx_idx] <= 1'b0;
+                            // State remains unchanged
                         end
 
-                        // Process PCM output chain (only if playing, not during warm-up)
-                        if (pcm_state[ctx_idx] == PCM_PLAYING) begin
-                            process_pcm_chain();
-                        end else begin
-                            pre_reverb_sample = 0;
-                        end
+                        // HWFX processing: if voice_idx bit set in hwfx_5f40_val then skip every other clock cycle, otherwise process every clock cycle
+                        if (hwfx_5f40_val[{1'b1, voice_idx}] ? clock_toggle : 1'b1) begin
+                            // Advance note timing
+                            if (!is_waveform_inst) begin
+                                advance_note_timing();
+                            end
 
-                        // SFX RAM access logic
-                        // Waveform instruments: always read from phase accumulator
-                        // Note instruments:
-                        //   - Default: read current note_idx
-                        //   - 2 samples before main note tick: check for arpeggio effect, read arpeggio note if needed
-                        if (is_waveform_inst) begin
-                            // Waveform/PCM instrument: read from phase accumulator
-                            sfx_read_addr = phase_acc[WAVE_PRC-1:WAVE_PRC-5];
-                            sfx_byte_sel_8x[ctx_idx] <= phase_acc[WAVE_PRC-6];
-                        end else begin
-                            // Note instrument: default read next note (note_idx)
-                            sfx_read_addr = (note_idx <= NOTE_MAX_INDEX) ? note_idx[4:0] : 5'd0;
-                            sfx_byte_sel_8x[ctx_idx] <= 1'b0;
+                            // Tick one sample - DSP updates only during playing
+                            if (pcm_state[ctx_idx] == PCM_PLAYING) begin
+                                sample_tick();
+                            end
 
-                            // 2 samples before main note tick: check if next note has arpeggio effect
-                            if (should_check_arpeggio_effect) begin
-                                // sfx_data contains note_idx data from previous reads
-                                // Check effect field: sfx_data[7:0] is byte1, bits [6:4] are effect
-                                next_eff = sfx_data[6:4];
-                                if ((next_eff == 3'd6 || next_eff == 3'd7) && note_idx <= NOTE_MAX_INDEX) begin
-                                    // Arpeggio effect detected! Read arpeggio note instead.
-                                    sfx_read_addr = ({note_idx[5:2], next_group_pos} <= NOTE_MAX_INDEX) ? {note_idx[5:2], next_group_pos} : 5'd0;
-                                    arp_active_8x[ctx_idx] <= 1'b1;
-                                    // Arpeggio speed calculation
-                                    arp_speed_8x[ctx_idx] <= (next_eff == 3'd6) ? ((speed_byte <= 8) ? 8'd2 : 8'd4) :
-                                                             (next_eff == 3'd7) ? ((speed_byte <= 8) ? 8'd4 : 8'd8) :
-                                                            8'd0;
-                                    // Initialize arpeggio state
-                                    if (!arp_active) begin
-                                        arp_accum_8x[ctx_idx] <= 3'd7; // Will trigger decode_current_note and then become 0 on next sample tick
+                            // Process PCM output chain (only if playing, not during warm-up)
+                            if (pcm_state[ctx_idx] == PCM_PLAYING) begin
+                                process_pcm_chain();
+                            end else begin
+                                pre_reverb_sample = 0;
+                            end
+
+                            // SFX RAM access logic
+                            // Waveform instruments: always read from phase accumulator
+                            // Note instruments:
+                            //   - Default: read current note_idx
+                            //   - 2 samples before main note tick: check for arpeggio effect, read arpeggio note if needed
+                            if (is_waveform_inst) begin
+                                // Waveform/PCM instrument: read from phase accumulator
+                                sfx_read_addr = phase_acc[WAVE_PRC-1:WAVE_PRC-5];
+                                sfx_byte_sel_8x[ctx_idx] <= phase_acc[WAVE_PRC-6];
+                            end else begin
+                                // Note instrument: default read next note (note_idx)
+                                sfx_read_addr = (note_idx <= NOTE_MAX_INDEX) ? note_idx[4:0] : 5'd0;
+                                sfx_byte_sel_8x[ctx_idx] <= 1'b0;
+
+                                // 2 samples before main note tick: check if next note has arpeggio effect
+                                if (should_check_arpeggio_effect) begin
+                                    // sfx_data contains note_idx data from previous reads
+                                    // Check effect field: sfx_data[7:0] is byte1, bits [6:4] are effect
+                                    next_eff = sfx_data[6:4];
+                                    if ((next_eff == 3'd6 || next_eff == 3'd7) && note_idx <= NOTE_MAX_INDEX) begin
+                                        // Arpeggio effect detected! Read arpeggio note instead.
+                                        sfx_read_addr = ({note_idx[5:2], next_group_pos} <= NOTE_MAX_INDEX) ? {note_idx[5:2], next_group_pos} : 5'd0;
+                                        arp_active_8x[ctx_idx] <= 1'b1;
+                                        // Arpeggio speed calculation
+                                        arp_speed_8x[ctx_idx] <= (next_eff == 3'd6) ? ((speed_byte <= 8) ? 8'd2 : 8'd4) :
+                                                                 (next_eff == 3'd7) ? ((speed_byte <= 8) ? 8'd4 : 8'd8) :
+                                                                8'd0;
+                                        // Initialize arpeggio state
+                                        if (!arp_active) begin
+                                            arp_accum_8x[ctx_idx] <= 3'd7; // Will trigger decode_current_note and then become 0 on next sample tick
+                                        end
+                                    end else begin
+                                        // No arpeggio effect
+                                        // TODO: If the end of the main note does not end along with the end of the arpeggio note its envelope won't be released properly.
+                                        arp_active_8x[ctx_idx] <= 1'b0;
                                     end
-                                end else begin
-                                    // No arpeggio effect
-                                    // TODO: If the end of the main note does not end along with the end of the arpeggio note its envelope won't be released properly.
-                                    arp_active_8x[ctx_idx] <= 1'b0;
+                                end
+                                else if (is_two_samples_before_arp_note_tick) begin
+                                    // Arpeggio active. Read arpeggio note instead.
+                                    sfx_read_addr = ({note_idx[5:2], next_group_pos} <= NOTE_MAX_INDEX) ? {note_idx[5:2], next_group_pos} : 5'd0;
+                                end
+                                // 1 sample before note tick: decode the note
+                                else if (should_decode_note) begin
+                                    decode_current_note();
                                 end
                             end
-                            else if (is_two_samples_before_arp_note_tick) begin
-                                // Arpeggio active. Read arpeggio note instead.
-                                sfx_read_addr = ({note_idx[5:2], next_group_pos} <= NOTE_MAX_INDEX) ? {note_idx[5:2], next_group_pos} : 5'd0;
+
+                            // Reverb BRAM access (must be in main always block for proper inference)
+                            // This happens every sample regardless of PREFETCH or PLAYING state
+                            // Write always uses full REVERB_TAPS (== REVERB_TAPS_LONG == 732) for the delay line
+                            // Read uses offset based on eff_reverb to achieve short vs long reverb effect
+
+                            // Calculate next write index (always wraps at full length)
+                            next_idx = (rev_idx + 1 == REVERB_TAPS) ? 9'd0 : rev_idx + 1;
+
+                            // Calculate read index:
+                            // - eff_reverb == 0 (no reverb): read from same position (will be 0 anyway)
+                            // - eff_reverb == 1 (short, 366 taps): read 366 taps back from write position
+                            // - eff_reverb == 2 (long, 732 taps): read from next_idx (1 step behind write)
+                            // Since next_idx is always < REVERB_TAPS (wrapped), adding REVERB_TAPS doesn't overflow
+                            // and (next_idx + REVERB_TAPS - tap_length) is always < 2*REVERB_TAPS
+                            // So we can use: read_idx = next_idx + REVERB_TAPS - tap_length (no mod needed)
+                            if (eff_reverb == 2'd1) begin
+                                // Short reverb: read 366 taps back (offset of 366 in 732-entry array)
+                                next_idx_for_read = (next_idx + (REVERB_TAPS - REVERB_TAPS_SHORT));
+                                if (next_idx_for_read > REVERB_TAPS) next_idx_for_read = next_idx_for_read - REVERB_TAPS;
+                            end else begin
+                                // Long reverb (or no reverb): read from next_idx position
+                                next_idx_for_read = next_idx;
                             end
-                            // 1 sample before note tick: decode the note
-                            else if (should_decode_note) begin
-                                decode_current_note();
-                            end
-                        end
 
-                        // Reverb BRAM access (must be in main always block for proper inference)
-                        // This happens every sample regardless of PREFETCH or PLAYING state
-                        // Write always uses full REVERB_TAPS (== REVERB_TAPS_LONG == 732) for the delay line
-                        // Read uses offset based on eff_reverb to achieve short vs long reverb effect
+                            // Read from next position, write to current position
+                            // Read SFX note data from merged array (block RAM)
+                            sfx_data_8x[ctx_idx] <= sfx_notes[{ctx_idx, sfx_read_addr}];
 
-                        // Calculate next write index (always wraps at full length)
-                        next_idx = (rev_idx + 1 == REVERB_TAPS) ? 9'd0 : rev_idx + 1;
+                            // Flattened reverb array access for current context
+                            // Address = ctx_idx * REVERB_TAPS + idx
+                            reverb_rdata <= reverb_flat[{ctx_idx, next_idx_for_read[9:0]}];
+                            reverb_flat[{ctx_idx, rev_idx}] <= pre_reverb_sample;
 
-                        // Calculate read index:
-                        // - eff_reverb == 0 (no reverb): read from same position (will be 0 anyway)
-                        // - eff_reverb == 1 (short, 366 taps): read 366 taps back from write position
-                        // - eff_reverb == 2 (long, 732 taps): read from next_idx (1 step behind write)
-                        // Since next_idx is always < REVERB_TAPS (wrapped), adding REVERB_TAPS doesn't overflow
-                        // and (next_idx + REVERB_TAPS - tap_length) is always < 2*REVERB_TAPS
-                        // So we can use: read_idx = next_idx + REVERB_TAPS - tap_length (no mod needed)
-                        if (eff_reverb == 2'd1) begin
-                            // Short reverb: read 366 taps back (offset of 366 in 732-entry array)
-                            next_idx_for_read = (next_idx + (REVERB_TAPS - REVERB_TAPS_SHORT));
-                            if (next_idx_for_read > REVERB_TAPS) next_idx_for_read = next_idx_for_read - REVERB_TAPS;
-                        end else begin
-                            // Long reverb (or no reverb): read from next_idx position
-                            next_idx_for_read = next_idx;
-                        end
-
-                        // Read from next position, write to current position
-                        // Read SFX note data from merged array (block RAM)
-                        sfx_data_8x[ctx_idx] <= sfx_notes[{ctx_idx, sfx_read_addr}];
-
-                        // Flattened reverb array access for current context
-                        // Address = ctx_idx * REVERB_TAPS + idx
-                        reverb_rdata <= reverb_flat[{ctx_idx, next_idx_for_read[9:0]}];
-                        reverb_flat[{ctx_idx, rev_idx}] <= pre_reverb_sample;
-
-                        // Update reverb index to next position
-                        rev_idx_8x[ctx_idx] <= next_idx;
-                        if (rev_idx > rev_idx_valid)
-                            rev_idx_valid_8x[ctx_idx] <= rev_idx + 1;
-                    end // sample tick
-                end
+                            // Update reverb index to next position
+                            rev_idx_8x[ctx_idx] <= next_idx;
+                            if (rev_idx > rev_idx_valid)
+                                rev_idx_valid_8x[ctx_idx] <= rev_idx + 1;
+                        end // sample tick
+                    end
 
 
-                default: begin
-                    pcm_state[ctx_idx] <= PCM_IDLE;
-                end
-            endcase
+                    default: begin
+                        pcm_state[ctx_idx] <= PCM_IDLE;
+                    end
+                endcase
+            end
         end
-    end
 
-    // Update status outputs
-    update_status_outputs();
+        // Update status outputs
+        update_status_outputs();
+    end
 end
 
 endmodule

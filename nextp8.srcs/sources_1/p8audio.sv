@@ -26,10 +26,11 @@ module p8audio #(
     // Clock and reset
     input  wire        mclk,        // mclk: 33MHz system clock
     input  wire        clk_pcm,     // clk_pcm: 22.05kHz PCM sample clock
-    input  wire        clk_pcm_8x,  // clk_pcm_8x: 176.4kHz (8× PCM sample clock for time-multiplexing)
+    input  wire        clk_pcm_16x, // clk_pcm_16x: 352.8kHz (16× PCM sample clock for the SFX core)
+    input  wire        pcm_8x_ce,   // clk_pcm_16x: high on alternate edges, the 176.4kHz time-multiplexing steps
     input  wire        resetn_sys,     // mclk: Active-low reset (synchronized to mclk)
     input  wire        resetn_pcm,     // clk_pcm: Active-low reset (synchronized to clk_pcm)
-    input  wire        resetn_pcm_8x,  // clk_pcm_8x: Active-low reset (synchronized to clk_pcm_8x)
+    input  wire        resetn_pcm_8x,  // clk_pcm_16x: Active-low reset (changes only on pcm_8x_ce edges)
 
     // MMIO (16-bit data path, 7-bit address) - mclk domain
     input  wire [6:0]    address,   // mclk: Register address
@@ -176,12 +177,12 @@ dma_arbiter #(
 // Voices - Clock Domain: mixed (see comments)
 //==============================================================
 wire signed [PCM_WID-1:0]  voice_pcm [0:3];    // clk_pcm: PCM output per voice (zero when inactive)
-wire [3:0]         voice_busy_pcm;               // clk_pcm_8x: Voice active status
-wire [3:0]         voice_done_pcm;               // clk_pcm_8x: Context done pulse
-wire [3:0]         voice_pass_done_pcm;          // clk_pcm_8x: 32 notes played (level)
-wire [3:0]         voice_looping_pcm;            // clk_pcm_8x: Context looping status
-wire [5:0]         v_stat_sfx_index_pcm [0:3];   // clk_pcm_8x: Current SFX index
-wire [5:0]         v_stat_note_index_pcm[0:3];   // clk_pcm_8x: Current note index
+wire [3:0]         voice_busy_pcm;               // clk_pcm_16x: Voice active status
+wire [3:0]         voice_done_pcm;               // clk_pcm_16x: Context done pulse
+wire [3:0]         voice_pass_done_pcm;          // clk_pcm_16x: 32 notes played (level)
+wire [3:0]         voice_looping_pcm;            // clk_pcm_16x: Context looping status
+wire [5:0]         v_stat_sfx_index_pcm [0:3];   // clk_pcm_16x: Current SFX index
+wire [5:0]         v_stat_note_index_pcm[0:3];   // clk_pcm_16x: Current note index
 
 // CDC: Synchronize voice signals from clk_pcm to mclk domain
 (* ASYNC_REG = "TRUE" *) reg [3:0] voice_busy_sys_d;                  // mclk: CDC stage 1
@@ -271,11 +272,12 @@ reg  [3:0]  force_release_sys;    // mclk: One-cycle pulse to release voice from
 reg  [3:0]  user_sfx_mask;        // mclk: Channels claimed by user sfx(); music won't retrigger until music() called again
 
 //==============================================================
-// Time-multiplexed SFX core instance (mclk + clk_pcm_8x domains)
+// Time-multiplexed SFX core instance (mclk + clk_pcm_16x domains)
 //==============================================================
 p8sfx_core_mux #(.PCM_WID(PCM_WID)) core_mux_inst (
     .clk_sys             (mclk),
-    .clk_pcm_8x          (clk_pcm_8x),
+    .clk_pcm_16x         (clk_pcm_16x),
+    .pcm_8x_ce           (pcm_8x_ce),
     .resetn_sys          (resetn_sys),
     .resetn_pcm_8x       (resetn_pcm_8x),
     .run                 (reg_ctrl[0]),
@@ -510,10 +512,10 @@ wire      loop_def = loop_start_seen && loop_end_seen; // mclk: Loop active when
 
 reg [3:0] seq_played_mask;                // mclk: Channels triggered by current pattern
 
-// Pattern completion detection. voice_done is a one-clk_pcm_8x-cycle pulse seen through
+// Pattern completion detection. voice_done is a one-pcm_8x_ce-step pulse seen through
 // a 2-flop synchronizer, so it is high for hundreds of mclk cycles, far longer than the
 // sequencer takes to load the next pattern; and channels force-stopped at the end of a
-// pattern report done up to one context round (8 clk_pcm_8x cycles) later. So done is
+// pattern report done up to one context round (8 pcm_8x_ce steps) later. So done is
 // latched as rising edges (one pulse advances at most one pattern), and for a blanking
 // period after each pattern starts done and pass-done are ignored. The period (4096 mclk
 // cycles, ~186 us) covers those delays and is far shorter than one note (>= 183 samples).
