@@ -2016,6 +2016,7 @@ end
 // -------------------------------------------------------------------------
 
 reg [63:0] utimer_latched;     // Latched value for atomic reads
+reg [31:0] kbd_event_latched = 32'd0;  // Key event latched by the event queue high-word read
 reg [1:0]  utimer_last_slice;  // Track last read slice
 reg [31:0] debug_reg;
 
@@ -2093,10 +2094,18 @@ begin
             //------------- keyboard -----------------------------
             if (cpu_addr[7:5]==ADDR_KEYBOARD_MATRIX[7:5] && cpu_rd) memio_out <= {kbd_matrix_q[{cpu_addr[4:1], 4'b0} +: 8], kbd_matrix_q[{cpu_addr[4:1], 4'b1000} +: 8]};
             //------------- keyboard event queue -----------------
-            if (cpu_addr[7:1]==ADDR_KEY_EVENT_QUEUE_HI[7:1] && cpu_rd) memio_out <= kbd_queue_data[31:16];
+            // A 32-bit read is two bus reads, high word first. The high-word read
+            // latches the event at the head of the queue (0 if empty), and the
+            // low-word read returns the rest of that same event and pops it, so an
+            // event pushed between the two halves is neither torn nor lost.
+            if (cpu_addr[7:1]==ADDR_KEY_EVENT_QUEUE_HI[7:1] && cpu_rd) begin
+                memio_out <= kbd_queue_data[31:16];
+                kbd_event_latched <= kbd_queue_data;
+            end
             if (cpu_addr[7:1]==ADDR_KEY_EVENT_QUEUE_LO[7:1] && cpu_rd) begin
-                memio_out <= kbd_queue_data[15:0];
-                kbd_queue_pop_req <= 1'b1;
+                memio_out <= kbd_event_latched[15:0];
+                kbd_queue_pop_req <= (kbd_event_latched != 32'd0);
+                kbd_event_latched <= 32'd0;
             end
             //------------- latching keyboard (btnp) ----------------
             if (cpu_addr[7:5]==ADDR_KEYBOARD_MATRIX_LATCHED[7:5] && cpu_rd) memio_out <= {kbd_matrix_latched[{cpu_addr[4:1], 4'b0} +: 8], kbd_matrix_latched[{cpu_addr[4:1], 4'b1000} +: 8]};
