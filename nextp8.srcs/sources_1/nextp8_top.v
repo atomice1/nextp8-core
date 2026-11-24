@@ -480,7 +480,21 @@ wire [15:0] cpu_din =
     (vid_mem && (overlay_back_mem || overlay_front_mem)) ? vdout1_overlay :
     16'hffff;
 
-TG68KdotC_Kernel #(2,2,2,2,2,2,2,1)
+// CPU is tied to 68010 below, so the features the kernel can switch with the
+// CPU input are fixed at their 68010 settings instead of being built switchable.
+// DIV_Mode stays switchable (2): its 16-bit-only setting (0) does not detect
+// DIVS.W overflow for -2^31 / 1, which the switchable divider gets right.
+// BarrelShifter=2 selects the barrel shifter regardless of CPU, so it is kept.
+TG68KdotC_Kernel #(
+    .SR_Read        ( 1 ),   // MOVE SR is privileged (68010)
+    .VBR_Stackframe ( 1 ),   // VBR and 68010 exception stack frames
+    .extAddr_Mode   ( 0 ),   // no 68020 scaled-index/memory-indirect modes
+    .MUL_Mode       ( 0 ),   // 16-bit MULU/MULS only
+    .DIV_Mode       ( 2 ),
+    .BitField       ( 0 ),   // no 68020 bit field instructions
+    .BarrelShifter  ( 2 ),
+    .MUL_Hardware   ( 1 )
+)
 tg68k (
     .clk            ( mclk           ),
     .nReset         ( ~reset_mclk_q  ),
