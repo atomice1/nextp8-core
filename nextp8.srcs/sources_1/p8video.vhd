@@ -264,6 +264,15 @@ signal hidden_buf : HiddenPixelBuf := (others => (others => '0'));
 signal overlay_vdin : Std_logic_vector(15 downto 0) := (others => '0');
 signal reading_overlay : Std_logic := '0';
 
+-- Transformed source coordinates computed for the VRAM prefetch, delayed by the
+-- VRAM pipeline latency. A pixel is displayed exactly that many clocks after its
+-- address is prefetched (same line, same transform mode), so the delayed value is
+-- its source coordinate and screen_xform need not be evaluated a second time.
+-- Entry format: src_y (13:7) & src_x (6:0).
+constant XFORM_DELAY : natural := VRAM_PIPELINE_LATENCY_PIXELS / 2;
+type XformDelay is array(0 to XFORM_DELAY - 1) of Std_logic_vector(13 downto 0);
+signal xform_dly : XformDelay := (others => (others => '0'));
+
 -- Screen transform: maps output coordinates (ox, oy) to source coordinates (sx, sy)
 procedure screen_xform(
     mode_val : in natural;
@@ -307,6 +316,14 @@ begin
 end procedure;
 
 begin
+
+-- The pixel-coordinate counters in the video process rely on these.
+assert p1_overlay = p1_main and p2_overlay = p2_main
+    report "p8video: overlay window must share the main window's origin" severity failure;
+assert VRAM_PIPELINE_LATENCY_PIXELS mod 2 = 0 and VRAM_PIPELINE_LATENCY_PIXELS >= 2 and
+       VRAM_PIPELINE_LATENCY_PIXELS <= p1_main
+    report "p8video: VRAM_PIPELINE_LATENCY_PIXELS must be even, at least 2 and at most p1_main"
+    severity failure;
 
 -- ============================================================================
 -- MMIO Register Interface (mclk domain)
@@ -494,6 +511,18 @@ process (clk_video)
     variable use_secondary: boolean;
     variable hpb_word_idx: natural range 0 to 15;
     variable ln_current: natural range 0 to 127;
+    -- Running quotient/remainder counters for the divide-by-6 pixel and line
+    -- coordinates, so they need no dividers. pixel steps by 2 per clock and lin
+    -- by 1 per line, so each quotient steps every 3 clocks or every 6 lines.
+    --   row_q/row_r:           (lin - l1) / 6 and mod 6, valid for lin >= l1
+    --   col_q/col_r:           (pixel - p1_main) / 6, valid for pixel >= p1_main
+    --   col_next_q/col_next_r: (pixel + VRAM_PIPELINE_LATENCY_PIXELS - p1_main) / 6,
+    --                          valid for pixel >= p1_main - VRAM_PIPELINE_LATENCY_PIXELS
+    -- (col_r/col_next_r count clocks, 0-2; one clock is 2 pixels.)
+    variable row_q: natural range 0 to 255:=0;
+    variable row_r: natural range 0 to 5:=0;
+    variable col_q, col_next_q: natural range 0 to 1023:=0;
+    variable col_r, col_next_r: natural range 0 to 2:=0;
 begin
     if rising_edge(clk_video) then
         if reset_video='1' then
@@ -503,6 +532,12 @@ begin
             ln_overlay := 0;
             px_main := 0;
             px_overlay := 0;
+            row_q := 0;
+            row_r := 0;
+            col_q := 0;
+            col_r := 0;
+            col_next_q := 0;
+            col_next_r := 0;
             VSB <= '1';
             HS <= '1';
             iblank <= '1';
@@ -585,8 +620,38 @@ begin
                     end if;
                     vfront <= vfrontreq_video;
                 end if;
+                -- Line coordinate: restart at the first frame line, else count
+                if lin = l1 then
+                    row_q := 0;
+                    row_r := 0;
+                elsif row_r = 5 then
+                    row_q := row_q + 1;
+                    row_r := 0;
+                else
+                    row_r := row_r + 1;
+                end if;
             else
                 pixel := pixel + 2;
+            end if;
+
+            -- Pixel coordinates: restart where each window begins, else count
+            if pixel = p1_main then
+                col_q := 0;
+                col_r := 0;
+            elsif col_r = 2 then
+                col_q := col_q + 1;
+                col_r := 0;
+            else
+                col_r := col_r + 1;
+            end if;
+            if pixel = p1_main - VRAM_PIPELINE_LATENCY_PIXELS then
+                col_next_q := 0;
+                col_next_r := 0;
+            elsif col_next_r = 2 then
+                col_next_q := col_next_q + 1;
+                col_next_r := 0;
+            else
+                col_next_r := col_next_r + 1;
             end if;
 
             if pixel < 136 then
@@ -599,10 +664,10 @@ begin
             hc_mode_val := to_integer(unsigned(hc_mode_active));
 
             if pixel >= p1_main - VRAM_PIPELINE_LATENCY_PIXELS and pixel < p2_main and lin >= l1 and lin < l2 then
-                ln_main := (lin - l1) / 6;
-                px_main := (pixel - p1_main) / 6;
+                ln_main := row_q;
+                px_main := col_q;
                 if pixel + VRAM_PIPELINE_LATENCY_PIXELS < p2_main then
-                    px_next_main := (pixel + VRAM_PIPELINE_LATENCY_PIXELS - p1_main) / 6;
+                    px_next_main := col_next_q;
                     screen_xform(xform_mode, px_next_main, ln_main, src_x_next, src_y_next);
                     vaddress_main <= vfront & std_logic_vector(to_unsigned(32 * src_y_next + src_x_next / 4, 12));
                 else
@@ -614,9 +679,9 @@ begin
                 -- Mode 0x20 prefetch: read hidden pixels during left border
                 if hc_mode_val / 16 = 2 and
                    lin >= l1 and lin < l2 and
-                   (lin - l1) mod 6 = 0 and
+                   row_r = 0 and
                    pixel >= 300 and pixel < 332 then
-                    ln_current := (lin - l1) / 6;
+                    ln_current := row_q;
                     hpb_word_idx := (pixel - 300) / 2;
                     vaddress_main <= vfront & std_logic_vector(to_unsigned(32 * ln_current + 16 + hpb_word_idx, 12));
                 else
@@ -624,10 +689,17 @@ begin
                 end if;
             end if;
 
+            -- Delay the prefetch source coordinates to the pixel they belong to
+            xform_dly(0) <= std_logic_vector(to_unsigned(src_y_next, 7)) &
+                            std_logic_vector(to_unsigned(src_x_next, 7));
+            for i in 1 to XFORM_DELAY - 1 loop
+                xform_dly(i) <= xform_dly(i - 1);
+            end loop;
+
             -- Mode 0x20 prefetch data capture (with VRAM pipeline latency)
             if hc_mode_val / 16 = 2 and
                lin >= l1 and lin < l2 and
-               (lin - l1) mod 6 = 0 and
+               row_r = 0 and
                pixel >= 300 + VRAM_PIPELINE_LATENCY_PIXELS and
                pixel < 332 + VRAM_PIPELINE_LATENCY_PIXELS then
                 hpb_word_idx := (pixel - 300 - VRAM_PIPELINE_LATENCY_PIXELS) / 2;
@@ -635,10 +707,11 @@ begin
             end if;
 
             if pixel >= p1_overlay - VRAM_PIPELINE_LATENCY_PIXELS and pixel < p2_overlay and lin >= l1 and lin < l2 then
-                px_overlay := (pixel - p1_overlay) / 6;
-                ln_overlay := (lin - l1) / 6;
+                -- (the overlay window has the same origin as the main one)
+                px_overlay := col_q;
+                ln_overlay := row_q;
                 if pixel + VRAM_PIPELINE_LATENCY_PIXELS < p2_overlay then
-                    px_next_overlay := (pixel + VRAM_PIPELINE_LATENCY_PIXELS - p1_overlay) / 6;
+                    px_next_overlay := col_next_q;
                     vaddress_overlay <= vfront & std_logic_vector(to_unsigned(32 * ln_overlay + px_next_overlay / 4, 12));
                 else
                     vaddress_overlay <= (others => '0');
@@ -651,7 +724,8 @@ begin
 
             -- Pixel output logic
             if pixel >= p1_main and pixel < p2_main and lin >= l1 and lin < l2 then
-                screen_xform(xform_mode, px_main, ln_main, src_x, src_y);
+                src_y := to_integer(unsigned(xform_dly(XFORM_DELAY - 1)(13 downto 7)));
+                src_x := to_integer(unsigned(xform_dly(XFORM_DELAY - 1)(6 downto 0)));
                 case src_x mod 4 is
                     when 0 =>
                         screen_index := to_integer(unsigned(vdin_main(11 downto 8)));
