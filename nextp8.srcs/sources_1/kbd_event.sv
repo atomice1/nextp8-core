@@ -34,15 +34,22 @@ module kbd_event (
 reg [31:0] kbd_push_data_reg;
 reg kbd_push_req_reg;
 
-// Key state already reported as events. Changes are compared against this rather
-// than the previous cycle's matrix: only one event is pushed per cycle, so when
-// several keys change in the same cycle (the membrane matrix updates all keys at
-// once) the remaining changes are reported on the following cycles, not lost.
-reg [255:0] kbd_reported;
+// Key state already reported as events, one bit per key. Changes are compared
+// against this rather than the previous cycle's matrix, so when several keys
+// change in the same cycle (the membrane matrix updates all keys at once) each
+// change is still reported, on a later cycle, rather than lost.
+//
+// The matrix is scanned one key per cycle: kbd_scan_idx steps through keys
+// 1..255 (bit 0 is mem_kbd_active), so a full sweep takes 255 mclk cycles
+// (6.4 us at 40 MHz), far faster than keys change. Comparing one key per cycle
+// needs a 256:1 multiplexer instead of a 255-input priority chain, and lets
+// kbd_reported live in a 256x1 distributed RAM.
+(* ram_style = "distributed" *) reg kbd_reported [0:255];
+reg [7:0] kbd_scan_idx;
 
-// Keyboard event found flag for limiting to one event per cycle
-reg kbd_event_found;
-integer kbd_event_i;
+// Distributed RAM has no reset, so after a reset one sweep writes zero to every
+// entry (as the reset of the old register did) before any events are reported.
+reg kbd_clearing;
 
 // Modifier keys
 wire kbd_lshift     = kbd_matrix_q['he1];
@@ -60,40 +67,38 @@ wire [3:0] lock_keys = 4'd0;
 assign kbd_push_data = kbd_push_data_reg;
 assign kbd_push_req = kbd_push_req_reg;
 
+// State of the key being scanned, and the state last reported for it
+wire kbd_key_down     = kbd_matrix_q[kbd_scan_idx];
+wire kbd_key_reported = kbd_reported[kbd_scan_idx];
+
+// Reported-state RAM: one write port, written at the key being scanned
+always @(posedge mclk) begin
+    if (kbd_clearing)
+        kbd_reported[kbd_scan_idx] <= 1'b0;
+    else if (kbd_key_down != kbd_key_reported)
+        kbd_reported[kbd_scan_idx] <= kbd_key_down;
+end
+
 // Keyboard event push logic
 always @(posedge mclk) begin
     if (reset_mclk_q) begin
         kbd_push_req_reg <= 1'b0;
         kbd_push_data_reg <= 32'd0;
-        kbd_reported <= 256'd0;
+        kbd_scan_idx <= 8'd1;
+        kbd_clearing <= 1'b1;
     end else begin
         kbd_push_req_reg <= 1'b0;  // Clear push request
         kbd_push_data_reg <= 32'd0;
 
-        // Detect key press (bit went from 0 to 1)
-        // Detect key release (bit went from 1 to 0)
-        // Push events for each key whose state differs from the reported state
-        // Process bits [255:1] (bit 0 is mem_kbd_active)
-        // Note: Only one event per cycle due to kbd_event_found logic
+        kbd_scan_idx <= (kbd_scan_idx == 8'd255) ? 8'd1 : kbd_scan_idx + 8'd1;
+        if (kbd_scan_idx == 8'd255)
+            kbd_clearing <= 1'b0;
 
-        kbd_event_found = 1'b0;
-
-        for (kbd_event_i = 1; kbd_event_i < 256; kbd_event_i = kbd_event_i + 1) begin
-            if (!kbd_event_found) begin
-                if (kbd_matrix_q[kbd_event_i] && !kbd_reported[kbd_event_i]) begin
-                    // Press event (bit 31=0)
-                    kbd_push_data_reg <= {1'b0, kbd_matrix_q[0], 2'b00, lock_keys, modifiers, 8'd0, kbd_event_i[7:0]};
-                    kbd_push_req_reg <= 1'b1;
-                    kbd_reported[kbd_event_i] <= 1'b1;
-                    kbd_event_found = 1'b1;
-                end else if (!kbd_matrix_q[kbd_event_i] && kbd_reported[kbd_event_i]) begin
-                    // Release event (bit 31=1)
-                    kbd_push_data_reg <= {1'b1, kbd_matrix_q[0], 2'b00, lock_keys, modifiers, 8'd0, kbd_event_i[7:0]};
-                    kbd_push_req_reg <= 1'b1;
-                    kbd_reported[kbd_event_i] <= 1'b0;
-                    kbd_event_found = 1'b1;
-                end
-            end
+        // Push an event if the scanned key differs from its reported state:
+        // press (bit 31=0) if it went down, release (bit 31=1) if it went up
+        if (!kbd_clearing && kbd_key_down != kbd_key_reported) begin
+            kbd_push_data_reg <= {!kbd_key_down, kbd_matrix_q[0], 2'b00, lock_keys, modifiers, 8'd0, kbd_scan_idx};
+            kbd_push_req_reg <= 1'b1;
         end
     end
 end

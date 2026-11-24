@@ -347,8 +347,13 @@ wait_key3_regular:
     /* POST 33: Key press detected */
     move.b  #33, _POST_CODE
 
-    /* Verify event is in queue */
+    /* Verify event is in queue. The matrix is scanned for changes one key per
+     * cycle, so the event can follow the matrix change by a few microseconds:
+     * wait for it rather than reading the queue once. */
+wait_key3_event:
     move.l  _KEYBOARD_EVENT_QUEUE_HI, %d0  /* Big-endian 32-bit read */
+    tst.l   %d0
+    beq     wait_key3_event
     cmp.l   #0x4000001F, %d0  /* Expected press event for USB HID scancode 0x1F */
     bne     fail
 
