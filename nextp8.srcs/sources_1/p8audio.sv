@@ -428,9 +428,28 @@ wire music_fade_out_pcm = (music_fade_ctr_out_pcm != 16'd0);
 
 // Mixer: sum register with 2 extra bits of headroom for summing 4 voices
 reg signed [PCM_WID+1:0] sum;       // clk_pcm: mixer sum (PCM_WID+2 bits for arithmetic headroom)
-reg signed [31:0] num;      // clk_pcm: Signed numerator for fade calculation
-reg signed [31:0] numo;     // clk_pcm: Signed numerator for fade-out calculation
-reg signed [31:0] denom;    // clk_pcm: Signed denominator for fade calculation
+reg [15:0] denom;           // clk_pcm: fade denominator (fade length, at least 1)
+
+// Fade scaling: (s * n) / d, truncated toward zero, keeping the low PCM_WID+2 bits.
+// |s| <= 2^(PCM_WID+1) and |n| < 2^16, so |s * n| < 2^(PCM_WID+17): the divide is
+// done on that unsigned magnitude by the 16-bit d, and the sign restored. This gives
+// exactly the result of the full-width signed 32-bit expression, at a fraction of the
+// size of a 32-bit signed divider.
+localparam FADE_MAG_WID = PCM_WID + 17;
+function automatic signed [PCM_WID+1:0] fade_scale;
+    input signed [PCM_WID+1:0] s;   // sample
+    input signed [17:0]        n;   // numerator (-65535..65535)
+    input        [15:0]        d;   // denominator (1..65535)
+    reg signed [PCM_WID+19:0] p;
+    reg [FADE_MAG_WID-1:0] m;
+    reg [FADE_MAG_WID-1:0] q;
+    begin
+        p = s * n;
+        m = p[PCM_WID+19] ? FADE_MAG_WID'(-p) : FADE_MAG_WID'(p);
+        q = m / d;
+        fade_scale = p[PCM_WID+19] ? -$signed((PCM_WID+2)'(q)) : $signed((PCM_WID+2)'(q));
+    end
+endfunction
 
 // Saturation limits for mixer output
 localparam signed [PCM_WID+1:0] MIX_SAT_MAX = (1 << (PCM_WID-1)) - 1;
@@ -447,16 +466,14 @@ always @(posedge clk_pcm) begin
             + $signed({{2{voice_pcm[3][PCM_WID-1]}}, voice_pcm[3]});
 
         // Apply fade effects
-        denom = $signed({{16{1'b0}}, music_fade_len_pcm == 16'd0 ? 16'd1 : music_fade_len_pcm});
+        denom = (music_fade_len_pcm == 16'd0) ? 16'd1 : music_fade_len_pcm;
         if (music_fade_in_pcm) begin
             // Fade in: multiply by (len - ctr) / len
-            num = $signed(denom - music_fade_ctr_in_pcm);
-            sum = ($signed({{(30-PCM_WID){sum[PCM_WID+1]}}, sum}) * num) / denom;
+            sum = fade_scale(sum, $signed({2'b00, denom}) - $signed({2'b00, music_fade_ctr_in_pcm}), denom);
         end
         if (music_fade_out_pcm) begin
             // Fade out: multiply by ctr / len
-            numo = $signed({{16{1'b0}}, music_fade_ctr_out_pcm});
-            sum = ($signed({{(30-PCM_WID){sum[PCM_WID+1]}}, sum}) * numo) / denom;
+            sum = fade_scale(sum, $signed({2'b00, music_fade_ctr_out_pcm}), denom);
         end
 
 
