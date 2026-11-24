@@ -674,6 +674,10 @@ initial begin
     pitch_phase_inc[62] = 15'h6d1a; pitch_phase_inc[63] = 18'h7396;
 end
 
+// pitch_phase_inc[PITCH_REF_C2] as a constant, so the custom instrument phase
+// multiplier divides by a literal rather than by a table entry.
+localparam [PITCH_WID-1:0] PITCH_INC_C2 = 15'h0c26;
+
 reg [NOFF_LUT_WID-1:0] note_offset_lut [0:255];
 // NOFF_LUT_WID bits gives max frequency error of 0.26%
 initial begin
@@ -1299,7 +1303,7 @@ task calculate_eff_inc;
         if (is_main_context(ctx_idx) && cur_custom) begin
             // MAIN context (odd) with custom instrument: compute pitch ratio relative to C2
             // U18F12 phase_mult = U18F18 base_inc / U15F18 pitch_phase_inc[PITCH_REF_C2]
-            phase_mult_8x[ctx_idx] = `fp_phase_mult_div_uu(base_inc, pitch_phase_inc[PITCH_REF_C2]);
+            phase_mult_8x[ctx_idx] = `fp_phase_mult_div_uu(base_inc, PITCH_INC_C2);
         end else begin
             phase_mult_8x[ctx_idx] = 0;
         end
@@ -1794,17 +1798,21 @@ task waveform_gen;
                     // S22F18 temp2 = S22F18 t * 2 = S22F18 t << 1
                     temp2 = t <<< 1;
                     // S22F18 temp0 = S22F18 temp2 / S22F18 temp1 - S22F18 1
-                    temp0 = `fp_wave_div_ss(temp2, temp1) - WAVE_ONE;
+                    // Divide by each possible breakpoint constant and select the
+                    // quotient: a constant divisor is far smaller than a divider
+                    // whose divisor is selected at run time.
+                    temp0 = (filt_buzz ? `fp_wave_div_ss(temp2, WAVE_0_975)
+                                       : `fp_wave_div_ss(temp2, WAVE_0_875)) - WAVE_ONE;
                 end else begin
                     // Falling segment: 2 * ((1 - t) / (1 - breakpoint)) - 1
                     // S22F18 temp2 = S22F18 1 - S22F18 t
                     temp2 = WAVE_ONE - t;
                     // S22F18 temp2 = S22F18 temp2 * 2
                     temp2 = temp2 <<< 1;
-                    // S22F18 temp3 = S22F18 1 - S22F18 temp1
-                    temp3 = WAVE_ONE - temp1;
-                    // S22F18 temp0 = S22F18 temp2 / S22F18 temp3 - S22F18 1
-                    temp0 = `fp_wave_div_ss(temp2, temp3) - WAVE_ONE;
+                    // S22F18 temp0 = S22F18 temp2 / (S22F18 1 - S22F18 temp1) - S22F18 1
+                    // (constant divisors, as for the rising segment)
+                    temp0 = (filt_buzz ? `fp_wave_div_ss(temp2, WAVE_ONE - WAVE_0_975)
+                                       : `fp_wave_div_ss(temp2, WAVE_ONE - WAVE_0_875)) - WAVE_ONE;
                 end
                 // Scale by 0.5
                 // S22F18 temp0 = S22F18 temp0 >>> 1
