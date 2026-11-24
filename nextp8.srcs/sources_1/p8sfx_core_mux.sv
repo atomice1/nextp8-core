@@ -442,9 +442,9 @@ localparam [1:0] PCM_PLAYING  = 2'd2;  // Active playback
 
 reg [1:0] pcm_state [0:7];  // Per-context state in clk_pcm_8x domain
 
-reg [5:0] sfx_length_val_8x [0:7]; // 0-32
+reg [5:0] sfx_length_val_8x [0:7]; // notes to play, 0-63 (0 = no limit)
 reg [5:0] note_idx_8x [0:7];     // 0-32
-reg [7:0] notes_played_8x [0:7]; // Monotonic counter: total notes played (independent of looping)
+reg [5:0] notes_played_8x [0:7]; // Total notes played (independent of looping), saturating at 63
 reg [7:0] sample_ctr_8x [0:7];   // Sample counter for note timing (0-182)
 reg [7:0] note_ctr_8x [0:7];     // Note counter (0-speed-1)
 
@@ -1193,7 +1193,7 @@ task load_done;
         // Initialize playback state for this context
         note_idx_8x[ctx_idx] <= (sfx_offset_req_8x[ctx_to_load] > 6'd31) ?
                                         6'd31 : sfx_offset_req_8x[ctx_to_load];
-        notes_played_8x[ctx_idx] <= 8'd0;  // Reset monotonic note counter
+        notes_played_8x[ctx_idx] <= 6'd0;  // Reset note counter
         // Don't reset phase accumulator as it will result in pops in between SFX when playing music.
         //phase_acc_8x[ctx_idx] <= 0;
         //detune_acc_8x[ctx_idx] <= 0;
@@ -1478,7 +1478,7 @@ task advance_note;
             end else begin
                 new_note_idx = note_idx + 1;
             end
-        end else if (sfx_length_val != 16'd0 && notes_played_8x[ctx_idx] >= sfx_length_val) begin
+        end else if (sfx_length_val != 6'd0 && notes_played_8x[ctx_idx] >= sfx_length_val) begin
             should_stop = 1'b1;
         end else begin
             // Full SFX mode: check loop points
@@ -1508,10 +1508,11 @@ task advance_note;
             end
         end
 
-        // Apply the new note_idx and increment the monotonic note counter
+        // Apply the new note_idx and increment the note counter. It saturates
+        // rather than wrapping, so it stays >= any length (max 63) and >= 32.
         note_idx_8x[ctx_idx] <= new_note_idx;
-        if (!should_stop) begin
-            notes_played_8x[ctx_idx] <= notes_played_8x[ctx_idx] + 8'd1;
+        if (!should_stop && notes_played_8x[ctx_idx] != 6'd63) begin
+            notes_played_8x[ctx_idx] <= notes_played_8x[ctx_idx] + 6'd1;
         end
 
         // Reset arpeggio group position if we moved to a new group
@@ -1559,7 +1560,7 @@ task advance_note_timing;
                                      next_vol != cur_vol) ^ (next_custom == 1'b1 && next_eff == 3'd3));
                 // Also release if we're about to stop this SFX
                 about_to_stop = !is_custom_context(ctx_idx) &&
-                                ((sfx_length_val != 16'd0 && notes_played_8x[ctx_idx] >= sfx_length_val) ||
+                                ((sfx_length_val != 6'd0 && notes_played_8x[ctx_idx] >= sfx_length_val) ||
                                 (loop_start != 6'd0 && loop_end == 6'd0 && note_idx >= loop_start) ||
                                 (loop_start == loop_end && note_idx == NOTE_MAX_INDEX + 1));
                 if (should_release || about_to_stop) begin
@@ -2224,7 +2225,7 @@ always @(posedge clk_pcm_8x) begin
         // sfx_pass_done: high when voice has played through all 32 notes
         if (is_main_context(ctx_idx)) begin
             sfx_pass_done[voice_idx] <= (pcm_state[ctx_idx] == PCM_PLAYING) &&
-                                        (notes_played_8x[ctx_idx] >= 8'd32);
+                                        (notes_played_8x[ctx_idx] >= 6'd32);
         end
 
         // Set sticky flags on edge detection for ALL contexts
