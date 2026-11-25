@@ -1518,9 +1518,9 @@ ODDR #(
 // OE# goes high early in the cycle after every read, so the SRAM releases the bus (tHZOE <= 5 ns)
 // before TG68K-driven write data reaches the pins (read->write turnaround), and it only falls a
 // full cycle after the FPGA stops driving write data (write->read turnaround).
-// Read timing: OE# falls ~P1 + 1-3 ns, so data is valid from OE# ~P1 + 10 ns (tDOE = 6 ns plus
-// board), well before the sram_rdata capture at P1 + T/2; tAA from the address (valid within
-// ~1 cycle) is the limiting path (see the XDC).
+// Read timing: OE# falls ~P1 + 1.5-3 ns, so data is valid from OE# by ~P1 + 10 ns (tDOE = 6 ns
+// plus board) and must reach the sram_rdata capture at P1 + T/2. This half-cycle path, not tAA
+// from the address (valid within ~1 cycle), is what limits mclk (to 39.4 MHz; see the XDC).
 wire sram_oe_next = (sram_access && cpu_start && cpu_rd) || dma_grant;
 reg  sram_oe_cycle = 1'b0;
 always @(posedge mclk)

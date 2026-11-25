@@ -7,7 +7,7 @@
 ##   PLL1 (pll), VCO = 50 MHz * 26 = 1300 MHz
 ##     clk_out1  clk_sys   VCO/118 = 11.017 MHz
 ##     clk_out2  clk325    VCO/4   = 325 MHz     (only drives PLL2 CLKIN)
-##     clk_out3  mclk      VCO/59  = 22.034 MHz  (exactly 2 x clk_sys, phase 0)
+##     clk_out3  mclk      VCO/59  = 22.034 MHz
 ##   PLL2 (pl2), VCO = clk325 * 3 = 975 MHz
 ##     clk_out1  clk65     VCO/15  = 65 MHz      (pixel / audio DAC clock)
 ##     clk_out2  clk_tmds  VCO/3   = 325 MHz     (exactly 5 x clk65)
@@ -39,8 +39,9 @@ create_generated_clock -name joy_clock \
 ## Clock domain crossings
 ## ----------------------------------------------------------------------------
 ## Synchronous (timed normally):
-##   clk_sys <-> mclk          exact 1:2, same PLL, phase 0
 ##   clk65 / clk_tmds / clk_video  exact 2:10:1, same PLL, phase 0
+## Synchronizers with a bounded data path (see below):
+##   clk_sys <-> mclk          same PLL, but the RTL does not rely on any ratio between them
 ## Asynchronous (crossings go through synchronizers in RTL):
 ##   PLL1 <-> PLL2             related on paper (PLL2 is fed from PLL1), but the periods have
 ##                             no usable common edge (mclk/clk_video edges can be 0.77 ns apart)
@@ -55,21 +56,50 @@ set_clock_groups -asynchronous \
     -group [get_clocks joy_clock] \
     -group [get_clocks -include_generated_clocks -of_objects [get_pins {nextp8_inst/pl2/clk_out1 nextp8_inst/pl2/clk_out2 nextp8_inst/pl2/clk_out3}]]
 
+## clk_sys <-> mclk: every crossing is a 2-flop synchronizer (_d/_q registers) carrying a
+## level or toggle, or a multi-bit value that is quasi-static, written before the strobe
+## that announces it, or two-sample filtered; the asynchronous reset is synchronized too.
+## None relies on the ratio or phase of the two clocks, so mclk can be any PLL1 output
+## frequency. The paths are not timed against clock edges; their data path is bounded to
+## one mclk period instead, so a multi-bit value always settles well within the extra
+## synchronizer cycle of the strobe that follows it.
+set xing_clk_sys [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out1]]
+set xing_mclk    [get_clocks -of_objects [get_pins nextp8_inst/pll/clk_out3]]
+set xing_T       [get_property PERIOD $xing_mclk]
+set_max_delay -datapath_only -from $xing_mclk    -to $xing_clk_sys $xing_T
+set_max_delay -datapath_only -from $xing_clk_sys -to $xing_mclk    $xing_T
+
 ## ----------------------------------------------------------------------------
 ## External SRAM (IS61WV204816BLL-10) on mclk
 ## ----------------------------------------------------------------------------
 ## Bus cycles (see nextp8_top.v), T = mclk period, P0 = rising edge that starts the access:
-##   reads:        2 cycles; OE# low for the 2nd cycle; data captured by the falling-edge
-##                 sram_rdata register at P0 + 1.5T
+##   reads:        2 cycles; OE# low for the 2nd cycle (from P0 + T); data captured by the
+##                 falling-edge sram_rdata register at P0 + 1.5T
 ##   SRAM writes:  2 cycles; WE# low in the low phase of the 2nd cycle (P0 + 1.5T .. P0 + 2T)
 ## For CPU accesses, address/CS#/LB#/UB#/data-out are combinational from the TG68K (worst case
 ## ~20-25 ns clock-to-pad); for audio DMA reads they come from registers. WE#/OE# come from
 ## ODDRs driven by registered decisions, so their edges are a short, fixed delay after mclk.
 ## All budgets below are derived from the mclk period, so they track changes to the PLL.
 ##
-## Address/CS#/LB#/UB# must be valid at the pins by P0 + sram_pin_valid:
-##   read:  sram_pin_valid + board + tAA + board + (pins -> sram_rdata) <= 1.5T
-##   write: tSA/tAW/tPWB are then met with a large margin (WE# falls at P0 + 1.5T + sram_we_min)
+## Reference: the SRAM is asynchronous, so only the times of the pin edges relative to each
+## other (and to the sram_rdata capture) matter. Every constraint below is written relative to
+## the same point: the mclk edge as seen at the clock_50_i pin, i.e. including the clock's
+## source latency through the PLL. set_max_delay/set_min_delay from mclk to a port, and
+## set_input_delay -source_latency_included, use this reference. (A plain set_output_delay or
+## set_input_delay on mclk is instead relative to the PLL output, which with PLL compensation is
+## 1.7-4.7 ns earlier depending on the corner; mixing the two hid a read timing failure.)
+##
+## Address/CS#/LB#/UB# must be valid at the pins by P0 + sram_pin_valid.
+## Read data is valid at the pins by the later of
+##   address: P0 + sram_pin_valid + board + tAA + board
+##   OE#:     P0 + T + sram_we_max + board + tDOE + board
+## and must reach sram_rdata by P0 + 1.5T (checked by the input delay below, using the routed
+## pin -> register delay and the capture clock delay; sram_in_budget is only used to share the
+## address -> data budget between the output and input paths). The OE# path does not depend on
+## the address timing, so it sets the upper limit on mclk: T/2 >= sram_we_max + 2*board + tDOE
+## + (pins -> sram_rdata - capture clock delay), about 12.7 ns in the slow corner, so
+## mclk <= VCO/33 (39.4 MHz, ~30 ps slack on the routed design).
+## Writes: tSA/tAW/tPWB are met with a large margin (WE# falls at P0 + 1.5T + sram_we_min).
 ## Write data must be valid at the pins tSD before WE# rises (P0 + 2T + sram_we_min).
 ## tHA/tHD = 0: TG68K-driven address/data/byte enables must not change before WE# rises
 ## (<= sram_we_max after the edge that ends the write).
@@ -80,23 +110,29 @@ set sram_addr [get_ports {ram_addr_o[*] ram_cs_n_o ram_lb_n_o ram_ub_n_o}]
 set sram_data [get_ports {ram_data_io[*]}]
 set sram_ddr  [get_ports {ram_we_n_o ram_oe_n_o}]
 set sram_tAA   10.0
+set sram_tDOE   6.0
 set sram_tSD    6.0
 set sram_board  0.5
-## Budget for ram_data_io pins -> sram_rdata (IBUF + route + setup; ~3.7 ns measured)
+## Budget for ram_data_io pins -> sram_rdata (IBUF + route + setup - capture clock delay)
 set sram_in_budget 5.0
-## WE#/OE# (ODDR) clock-to-pad window (~1.0-1.5 ns measured)
+## WE#/OE# (ODDR) clock-to-pad window. These are FPGA-side limits, not SRAM parameters: the
+## ODDR sits in the pad's OLOGIC and drives the OBUF directly, so the delay hardly depends on
+## placement (~1.5 ns in the slow corner; the fast corner is shorter). sram_we_max is enforced by
+## the set_max_delay below, so a build that exceeds it fails timing rather than misreading the
+## SRAM. It is kept tight because the OE# -> data -> sram_rdata half-cycle path limits mclk.
 set sram_we_min 0.5
-set sram_we_max 3.0
+set sram_we_max 2.0
 set sram_pin_valid  [expr {1.5*$sram_T - $sram_tAA - 2*$sram_board - $sram_in_budget}]
 set sram_data_valid [expr {2.0*$sram_T + $sram_we_min - $sram_tSD}]
+set sram_rd_addr    [expr {$sram_pin_valid + $sram_tAA + 2*$sram_board}]
+set sram_rd_oe      [expr {$sram_T + $sram_we_max + $sram_tDOE + 2*$sram_board}]
 
-## Outputs: setup (address/control valid by sram_pin_valid, write data by sram_data_valid).
-## The output delays are relative to the next rising edge (T), so a budget longer than one
-## cycle gives a negative output delay.
-set_output_delay -clock $sram_clk -max [expr {$sram_T - $sram_pin_valid}]  $sram_addr
-set_output_delay -clock $sram_clk -max [expr {$sram_T - $sram_data_valid}] $sram_data
+## Outputs: setup (address/control valid by sram_pin_valid, write data by sram_data_valid,
+## both after the launching edge P0)
+set_max_delay $sram_pin_valid  -from $sram_clk -to $sram_addr
+set_max_delay $sram_data_valid -from $sram_clk -to $sram_data
 ## Outputs: tHA/tHD = 0 -> address/data/byte enables must not change before WE# rises
-set_output_delay -clock $sram_clk -min [expr {-$sram_we_max}] [get_ports {ram_addr_o[*] ram_cs_n_o ram_lb_n_o ram_ub_n_o ram_data_io[*]}]
+set_min_delay $sram_we_max -from $sram_clk -to [get_ports {ram_addr_o[*] ram_cs_n_o ram_lb_n_o ram_ub_n_o ram_data_io[*]}]
 ## WE#/OE# (ODDRs): each edge at the pin between sram_we_min and sram_we_max after the mclk
 ## edge that launches it
 set_max_delay $sram_we_max -from $sram_clk -to $sram_ddr
@@ -108,10 +144,10 @@ set_min_delay $sram_we_min -from $sram_clk -to $sram_ddr
 set_false_path -hold -from [get_cells -hier -filter {IS_SEQUENTIAL && NAME !~ "nextp8_inst/tg68k/*"}] -to [get_ports {ram_addr_o[*] ram_cs_n_o ram_lb_n_o ram_ub_n_o ram_data_io[*]}]
 
 ## Read data (CPU and audio DMA): launched at the rising edge of the first read cycle, valid at
-## the pins by sram_pin_valid + board + tAA + board, captured by the falling-edge sram_rdata
-## register in the second cycle (1.5T)
-set_input_delay -clock $sram_clk -max [expr {$sram_pin_valid + $sram_tAA + 2*$sram_board}] $sram_data
-set_input_delay -clock $sram_clk -min 0.0 $sram_data
+## the pins by the later of the address and OE# times above, captured by the falling-edge
+## sram_rdata register in the second cycle (1.5T)
+set_input_delay -clock $sram_clk -source_latency_included -max [expr {max($sram_rd_addr, $sram_rd_oe)}] $sram_data
+set_input_delay -clock $sram_clk -source_latency_included -min 0.0 $sram_data
 ## All inputs to sram_rdata (pins, and the byte-lane select from TG68K/DMA signals, which
 ## synthesis may map to the register's R/CE pins) are held for both cycles of a read and only
 ## the second-cycle sample is used.
