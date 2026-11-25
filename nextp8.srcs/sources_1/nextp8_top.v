@@ -1269,7 +1269,10 @@ assign cpu_ipl = { 1'b1, !vsync_irq, 1'b1 };
 
 reg [31:0] clk_pcm_16x_phase;
 reg clk_pcm_16x_pulse;
-reg clk_pcm_16x_div;
+// Powers up low, although reset sets it high: a power-up value of 1 would make the
+// clock's first transition (X -> 1 at time zero) a rising edge while everything it
+// clocks is still being initialized, which timing simulation reports as violations.
+reg clk_pcm_16x_div = 1'b0;
 
 always @(posedge clk_sys)
 begin
