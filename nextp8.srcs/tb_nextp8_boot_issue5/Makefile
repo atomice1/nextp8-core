@@ -200,6 +200,12 @@ timing-compile: $(TS_NETLIST) bootstrap_rom.mem
 	$(XVHDL) -work $(TS_TB_LIB) tb_uart.vhd
 	@echo ""
 
+# Default (inertial) pulse handling: a pulse shorter than a cell's or net's delay does
+# not get through, as in hardware. With pulse rejection disabled (-pulse_r 0 etc. and
+# -transport_int_delays), a burst of glitches can leave a cell's output at a stale
+# value: an output change scheduled through one path's delay lands after the change
+# from a later input event, so it wins (seen on CARRY4s in the TG68K address adder,
+# which then held a value their inputs could not produce).
 timing-elaborate: timing-compile
 	@echo "=== Elaborating timing simulation ($(CORNER) corner, $(TS_DELAY)) ==="
 	$(XELAB) $(TS_TB_LIB).$(TOP) $(TS_TB_LIB).glbl -s $(TS_SNAPSHOT) -debug typical \
@@ -207,8 +213,7 @@ timing-elaborate: timing-compile
 		--timescale 1ns/1ps \
 		--generic_top MEM_FILE=$(MEM_FILE) \
 		--generic_top POST_TARGET=$(POST_TARGET) \
-		-L $(TS_NET_LIB) -L simprims_ver -L secureip \
-		-transport_int_delays -pulse_r 0 -pulse_int_r 0 -pulse_e 0 -pulse_int_e 0
+		-L $(TS_NET_LIB) -L simprims_ver -L secureip
 	@echo ""
 
 timing-sim: timing-elaborate
