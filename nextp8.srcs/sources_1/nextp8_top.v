@@ -127,7 +127,7 @@
 
 parameter API_VERSION = 8'h00;
 parameter MAJOR_VERSION = 8'h00;
-parameter MINOR_VERSION = 8'h01;
+parameter MINOR_VERSION = 8'h09;
 parameter PATCH_VERSION = 8'h00;
 parameter VERSION = {API_VERSION, MAJOR_VERSION, MINOR_VERSION, PATCH_VERSION};
 
