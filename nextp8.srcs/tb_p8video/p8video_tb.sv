@@ -1,4 +1,4 @@
-`timescale 1ns/1ns
+`timescale 1ns/1ps
 
 //////////////////////////////////////////////////////////////////////////////////
 // Copyright (C) 2025 Chris January
@@ -11,10 +11,10 @@ module p8video_tb #(
 )();
 
 //Clock
-reg clk_video = 0;  // video clock (the period does not matter to the checks)
+reg clk_video = 0;  // video clock, 32.5 MHz as in the design (the period does not matter to the checks)
 reg mclk = 0;
-always #93 clk_video = ~clk_video;
-always #33 mclk = ~mclk; // ~30MHz for CPU clock
+always #15.385 clk_video = ~clk_video;
+always #12.692 mclk = ~mclk; // 39.394 MHz CPU clock, as in the design
 
 // ---------------------------------------------------------------------------------
 // -------------------------------------- video ------------------------------------

@@ -47,7 +47,7 @@ module tb_waveform_gen;
     reg resetn = 1'b0;
 
     // Generate clocks (not critical for this test, but needed for module)
-    always #15 clk_sys = ~clk_sys;         // 33 MHz
+    always #12.692 clk_sys = ~clk_sys;     // 39.394 MHz (mclk)
     always #2.835 clk_pcm_8x = ~clk_pcm_8x; // ~176.4 MHz
     // p8audio's SFX core runs on clk_pcm_16x, stepping on the edges where pcm_8x_ce
     // is set; those coincide with the rising edges of clk_pcm_8x.

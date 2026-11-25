@@ -144,10 +144,10 @@ module tb_vga_display;
         forever #10 clock_50_i = ~clock_50_i;
     end
 
-    // mclk: 28 MHz (35.7ns period)
+    // mclk: 39.394 MHz (25.385 ns period)
     initial begin
         mclk = 0;
-        forever #17.857 mclk = ~mclk;
+        forever #12.692 mclk = ~mclk;
     end
 
     // clk65: 64.71 MHz VGA pixel clock (15.426ns period)

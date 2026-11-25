@@ -23,7 +23,7 @@ module tb_p8audio_music;
     //====================
     // Clocks & Reset
     //====================
-    reg clk_sys = 1'b0;     // 33 MHz system clock
+    reg clk_sys = 1'b0;     // stands in for mclk; 125 MHz, see the clock ratios below
     reg clk_pcm = 1'b0;     // ~22.05 kHz PCM sample clock
     reg clk_pcm_8x = 1'b0;  // ~176.4 kHz (8× PCM sample clock)
     reg resetn  = 1'b0;
