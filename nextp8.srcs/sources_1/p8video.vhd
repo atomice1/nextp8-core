@@ -51,7 +51,7 @@ generic (
 );
 port (
     -- Clock and reset
-    mclk:         IN Std_logic;  -- CPU clock domain (~30MHz)
+    mclk:         IN Std_logic;  -- CPU clock domain (39.394 MHz)
     clk_video:    IN Std_logic;  -- Video clock domain (10.78MHz = 64.71MHz/6)
     reset_sys:    IN Std_logic;  -- Synchronized reset for mclk domain
     reset_video:  IN Std_logic;  -- Synchronized reset for clk_video domain

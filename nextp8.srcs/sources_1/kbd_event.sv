@@ -41,7 +41,7 @@ reg kbd_push_req_reg;
 //
 // The matrix is scanned one key per cycle: kbd_scan_idx steps through keys
 // 1..255 (bit 0 is mem_kbd_active), so a full sweep takes 255 mclk cycles
-// (6.4 us at 40 MHz), far faster than keys change. Comparing one key per cycle
+// (6.5 us at 39.394 MHz), far faster than keys change. Comparing one key per cycle
 // needs a 256:1 multiplexer instead of a 255-input priority chain, and lets
 // kbd_reported live in a 256x1 distributed RAM.
 (* ram_style = "distributed" *) reg kbd_reported [0:255];

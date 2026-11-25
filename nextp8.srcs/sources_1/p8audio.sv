@@ -24,7 +24,7 @@ module p8audio #(
     parameter PCM_WID = 12                  // PCM output bit width
 ) (
     // Clock and reset
-    input  wire        mclk,        // mclk: 33MHz system clock
+    input  wire        mclk,        // mclk: 39.394 MHz system clock
     input  wire        clk_pcm,     // clk_pcm: 22.05kHz PCM sample clock
     input  wire        clk_pcm_16x, // clk_pcm_16x: 352.8kHz (16× PCM sample clock for the SFX core)
     input  wire        pcm_8x_ce,   // clk_pcm_16x: high on alternate edges, the 176.4kHz time-multiplexing steps

@@ -7,7 +7,7 @@
 ##   PLL1 (pll), VCO = 50 MHz * 26 = 1300 MHz
 ##     clk_out1  clk_sys   VCO/118 = 11.017 MHz
 ##     clk_out2  clk325    VCO/4   = 325 MHz     (only drives PLL2 CLKIN)
-##     clk_out3  mclk      VCO/59  = 22.034 MHz
+##     clk_out3  mclk      VCO/33  = 39.394 MHz
 ##   PLL2 (pl2), VCO = clk325 * 3 = 975 MHz
 ##     clk_out1  clk65     VCO/15  = 65 MHz      (pixel / audio DAC clock)
 ##     clk_out2  clk_tmds  VCO/3   = 325 MHz     (exactly 5 x clk65)
