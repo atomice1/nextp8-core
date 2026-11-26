@@ -954,70 +954,85 @@ mouse #(
     .mouse_buttons( mouse_buttons_raw  )
 );
 
-// Latching joystick registers for btnp() support
-reg [7:0] js0_latched;
-reg [7:0] js1_latched;
-
 // ----------- Joystick ---------------
-// Generate ~84 Hz clock for joystick polling from clk_sys(11 MHz)
-// Reset synchronizer for joy_clock domain (declare before use)
-(* ASYNC_REG = "TRUE" *) reg reset_joy_d = 1'b1, reset_joy_q = 1'b1;
-
-reg [15:0] joy_clk_div;
-reg joy_clk_toggle;
+reg [5:0] joy_clk_div;
+reg       joy_clk_en;
 
 always @(posedge clk_sys)
 begin
     if (reset) begin
-        joy_clk_div <= 16'd0;
-        joy_clk_toggle <= 1'b0;
+        joy_clk_div <= 6'd0;
+        joy_clk_en  <= 1'b0;
     end else begin
-        joy_clk_div <= joy_clk_div + 16'd1;
-        if (joy_clk_div == 16'hFFFF) begin
-            joy_clk_toggle <= ~joy_clk_toggle;
+        joy_clk_en <= 1'b0;
+
+        if (joy_clk_div == 6'd49) begin
+            joy_clk_div <= 6'd0;
+            joy_clk_en  <= 1'b1;
+        end else begin
+            joy_clk_div <= joy_clk_div + 6'd1;
         end
     end
 end
 
-wire joy_clock;
-BUFG BUFG_joy_clock (.I(joy_clk_toggle), .O(joy_clock));
+wire joy_clk_en_buf;
+BUFG BUFG_joy_clock (.I(joy_clk_en), .O(joy_clk_en_buf));
 
-reg [7:0] js1 = 7'd0;
+reg [7:0] js1;
 // CDC synchronizers for js1
 (* ASYNC_REG = "TRUE" *) reg [7:0] js1_d, js1_q;
 reg [7:0] js1_q_prev;
-reg [7:0] js0 = 7'd0;
+reg [7:0] js0;
 // CDC synchronizers for js0
 (* ASYNC_REG = "TRUE" *) reg [7:0] js0_d, js0_q;
 reg [7:0] js0_q_prev;
-reg joys;
-assign joyp7_o=1'b1;
-assign joysel_o=joys;
 
-always @(posedge joy_clock)
+// Latching joystick registers for btnp() support
+reg [7:0] js0_latched;
+reg [7:0] js1_latched;
+
+reg joyp1_i_q, joyp2_i_q, joyp3_i_q, joyp4_i_q, joyp6_i_q, joyp9_i_q;
+
+wire [11:0] js0_o, js1_o;
+
+always @(negedge clk_sys)
 begin
-    if (reset_joy_q) begin
-        js0 = 7'd0;
-        js1 = 7'd0;
-        joys <= 1'b0;
-    end else begin
-        joys <= ~joys;
-        if (joys) begin
-            js1[0]=~joyp1_i;  // up
-            js1[1]=~joyp2_i;  // down
-            js1[2]=~joyp3_i;  // left
-            js1[3]=~joyp4_i;  // right
-            js1[4]=~joyp6_i;  // button 1
-            js1[5]=~joyp9_i;  // button 2
-        end else begin
-            js0[0]=~joyp1_i;  // up
-            js0[1]=~joyp2_i;  // down
-            js0[2]=~joyp3_i;  // left
-            js0[3]=~joyp4_i;  // right
-            js0[4]=~joyp6_i;  // button 1
-            js0[5]=~joyp9_i;  // button 2
-        end
-    end
+    joyp1_i_q <= joyp1_i;
+    joyp2_i_q <= joyp2_i;
+    joyp3_i_q <= joyp3_i;
+    joyp4_i_q <= joyp4_i;
+    joyp6_i_q <= joyp6_i;
+    joyp9_i_q <= joyp9_i;
+end
+
+md6_joystick_connector_x2 joystick_mod
+(
+    .i_reset(reset),
+
+    .i_CLK_28(clk_sys),
+    .i_CLK_EN(joy_clk_en_buf),  // approximately 9.14us pulse width on each stick
+
+    .i_joy_1_n(joyp1_i_q),
+    .i_joy_2_n(joyp2_i_q),
+    .i_joy_3_n(joyp3_i_q),
+    .i_joy_4_n(joyp4_i_q),
+    .i_joy_6_n(joyp6_i_q),
+    .i_joy_9_n(joyp9_i_q),
+
+    .i_io_mode_en(1'b0),
+    .i_io_mode_pin_7(1'b1),
+
+    .o_joy_7(joyp7_o),
+    .o_joy_select(joysel_o),
+
+    .o_joy_left(js0_o),     // active high  MODE X Z Y START A C B U D L R
+    .o_joy_right(js1_o)     // active high  MODE X Z Y START A C B U D L R
+);
+
+always @(posedge clk_sys) begin
+    // reorder the bits to match original
+    js0 <= {1'b0, js0_o[7], js0_o[5], js0_o[4], js0_o[0], js0_o[1], js0_o[2], js0_o[3]};
+    js1 <= {1'b0, js1_o[7], js1_o[5], js1_o[4], js1_o[0], js1_o[1], js1_o[2], js1_o[3]};
 end
 
 // ---------------------------------------------------------------------------------
@@ -1372,18 +1387,6 @@ always @(posedge clk65 or posedge reset) begin
     end else begin
         reset65_d <= 1'b0;
         reset65_q <= reset65_d;
-    end
-end
-
-// Reset synchronizer for joy_clock domain (async reset from clk_sys)
-// reset_joy_d and reset_joy_q already declared above near joystick section
-always @(posedge joy_clock or posedge reset) begin
-    if (reset) begin
-        reset_joy_d <= 1'b1;
-        reset_joy_q <= 1'b1;
-    end else begin
-        reset_joy_d <= 1'b0;
-        reset_joy_q <= reset_joy_d;
     end
 end
 
@@ -1969,12 +1972,12 @@ begin
         qlsd_data_q <= 8'd0;
         ql_sd_ready_d <= 1'd0;
         ql_sd_ready_q <= 1'd0;
-        js0_d <= 8'd0;
-        js0_q <= 8'd0;
-        js0_q_prev <= 8'd0;
-        js1_d <= 8'd0;
-        js1_q <= 8'd0;
-        js1_q_prev <= 8'd0;
+        js0_d <= 6'd0;
+        js0_q <= 6'd0;
+        js0_q_prev <= 6'd0;
+        js1_d <= 6'd0;
+        js1_q <= 6'd0;
+        js1_q_prev <= 6'd0;
     end else begin
         da_address_mclk_d <= da_address;
         da_address_mclk_q <= da_address_mclk_d;
@@ -2170,8 +2173,8 @@ always @(posedge mclk)
 begin
     if (reset_mclk_q) begin
         kbd_matrix_latched <= 256'd0;
-        js0_latched <= 8'd0;
-        js1_latched <= 8'd0;
+        js0_latched <= 6'd0;
+        js1_latched <= 6'd0;
         mouse_buttons_latched <= 8'd0;
         vsync_irq_enable <= 1'b0;
         cpu_shutdown <= 1'b0;  // Clear shutdown flag on reset
@@ -2280,7 +2283,7 @@ begin
                 js1_latched <= js1_latched & ~cpu_dout[7:0];
             end
             if (cpu_addr[7:1]==ADDR_JOYSTICK0_LATCHED[7:1] && cpu_wr) begin
-                js0_latched <= js0_latched & ~cpu_dout[15:8];
+                js0_latched <= js0_latched & ~cpu_dout[7:0];
             end
             //------------- latching mouse buttons clear (btnp) -----
             if (cpu_addr[7:1]==ADDR_MOUSE_BUTTONS_LATCHED[7:1] && cpu_wr) begin

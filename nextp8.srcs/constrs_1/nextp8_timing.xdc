@@ -53,7 +53,7 @@ create_generated_clock -name joy_clock \
 set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins {nextp8_inst/pll/clk_out1 nextp8_inst/pll/clk_out3}]] \
     -group [get_clocks {clk_pcm_16x clk_pcm}] \
-    -group [get_clocks joy_clock] \
+    -group [get_clocks joy_clk_en_buf] \
     -group [get_clocks -include_generated_clocks -of_objects [get_pins {nextp8_inst/pl2/clk_out1 nextp8_inst/pl2/clk_out2 nextp8_inst/pl2/clk_out3}]]
 
 ## clk_sys <-> mclk: every crossing is a 2-flop synchronizer (_d/_q registers) carrying a
@@ -121,7 +121,7 @@ set sram_in_budget 5.0
 ## the set_max_delay below, so a build that exceeds it fails timing rather than misreading the
 ## SRAM. It is kept tight because the OE# -> data -> sram_rdata half-cycle path limits mclk.
 set sram_we_min 0.5
-set sram_we_max 2.0
+set sram_we_max 1.9
 set sram_pin_valid  [expr {1.5*$sram_T - $sram_tAA - 2*$sram_board - $sram_in_budget}]
 set sram_data_valid [expr {2.0*$sram_T + $sram_we_min - $sram_tSD}]
 set sram_rd_addr    [expr {$sram_pin_valid + $sram_tAA + 2*$sram_board}]

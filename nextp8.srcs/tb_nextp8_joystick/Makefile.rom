@@ -1,0 +1,59 @@
+# Makefile for building joystick test ROM
+# Requires m68k-elf toolchain in PATH
+
+# Toolchain
+TOOLCHAIN = m68k-elf-
+CPP = m68k-elf-cpp
+AS = $(TOOLCHAIN)as
+LD = $(TOOLCHAIN)ld
+OBJCOPY = $(TOOLCHAIN)objcopy
+OBJDUMP = $(TOOLCHAIN)objdump
+
+# Flags
+ASFLAGS = -m68000
+CPPFLAGS = -I../../include
+LDFLAGS = -T joystick_test.ld
+
+# Files
+SRC = joystick_test.s
+PREPROCESSED = joystick_test.i
+OBJ = joystick_test.o
+ELF = joystick_test.elf
+BIN = joystick_test.bin
+MEM = joystick_test_rom.mem
+LST = joystick_test.lst
+
+.PHONY: all clean
+
+all: $(MEM)
+
+# Preprocess assembly source to expand #include directives
+$(PREPROCESSED): $(SRC)
+	$(CPP) $(CPPFLAGS) $< -o $@
+
+# Assemble preprocessed source
+$(OBJ): $(PREPROCESSED)
+	$(AS) $(ASFLAGS) -o $@ $<
+
+# Link
+$(ELF): $(OBJ) joystick_test.ld
+	$(LD) $(LDFLAGS) -o $@ $(OBJ)
+
+# Create binary
+$(BIN): $(ELF)
+	$(OBJCOPY) -O binary $< $@
+
+# Create listing
+$(LST): $(ELF)
+	$(OBJDUMP) -d $< > $@
+
+# Convert to memory hex file
+# The .mem file format is word-addressed hex format for $readmemh
+$(MEM): $(BIN) $(LST)
+	@echo "Converting binary to .mem format..."
+	@od -v -w2 -Ax -tx2 --endian=big $< | cut -d' ' -f2 -s > $@
+	@echo "ROM created: $@"
+	@echo "Size: $$(stat -c%s $(BIN)) bytes"
+
+clean:
+	rm -f $(PREPROCESSED) $(OBJ) $(ELF) $(BIN) $(MEM) $(LST)
