@@ -53,7 +53,7 @@ VHDL_SOURCES = \
 	$(SOURCES_DIR)/i2c.vhd \
 	$(SOURCES_DIR)/spi.vhd \
 	$(SOURCES_DIR)/uart.vhd \
-	$(SRC_DIR)/md6_joystick_connector_x2.vhd \
+	$(SOURCES_DIR)/md6_joystick_connector_x2.vhd \
 	$(SOURCES_DIR)/TG68K.C-master/TG68K_Pack.vhd \
 	$(SOURCES_DIR)/TG68K.C-master/TG68K_ALU.vhd \
 	$(SOURCES_DIR)/TG68K.C-master/TG68KdotC_Kernel.vhd
