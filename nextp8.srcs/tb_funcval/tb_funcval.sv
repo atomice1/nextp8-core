@@ -511,6 +511,17 @@ module tb_funcval;
     reg debug_uart_r_reg = 0;
     reg debug_uart_data_read = 0;
 
+    // UART output is collected into lines and printed a line at a time, so that
+    // monitor messages printed while a line is still being transmitted (e.g.
+    // "POST: n") appear between lines rather than splitting their text, which
+    // the tests' check_log.sh scripts grep for.
+    string debug_uart_line = "";
+
+    final begin
+        if (debug_uart_line.len() > 0)
+            $display("%s", debug_uart_line);
+    end
+
     always @(posedge clock_50_i) begin
         debug_uart_r_reg <= 0;
 
@@ -522,7 +533,12 @@ module tb_funcval;
 
         if (debug_uart_ra && !debug_uart_data_read) begin
             // Read acknowledge - data has been captured
-            $write("%c", debug_uart_data_out);
+            if (debug_uart_data_out == 8'h0A) begin
+                $display("%s", debug_uart_line);
+                debug_uart_line = "";
+            end else begin
+                debug_uart_line = $sformatf("%s%c", debug_uart_line, debug_uart_data_out);
+            end
             debug_uart_data_read <= 1;
         end
     end
@@ -554,13 +570,19 @@ module tb_funcval;
     end
     assign sram_we_strobe = !sram_we_n && sram_we_n_q && mmio_selected && !sram_ce_n;
 
-    // MMIO data buses
+    // MMIO data buses, in 68000 byte order (even-addressed byte in [15:8]).
+    // nextp8_top swaps the SRAM byte lanes relative to the 68000 bus to match the
+    // ZX Next wiring: the even-addressed byte travels on the lower lane (LB#, D7:0)
+    // and the odd-addressed byte on the upper lane (UB#, D15:8).  Swap back here so
+    // the testbench devices see and return words as the CPU does.
     reg [15:0] sram_read_data;
-    wire [15:0] sram_write_data = ram_data;  // Data from SRAM during writes
+    wire [15:0] sram_write_data = {ram_data[7:0], ram_data[15:8]};  // Data from SRAM during writes
+    wire cpu_uds_n = ram_lb_n;  // even-addressed byte strobe
+    wire cpu_lds_n = ram_ub_n;  // odd-addressed byte strobe
 
     // Intercept SRAM data bus for MMIO reads
     // When MMIO is selected and OE# is active, drive MMIO read data onto SRAM data bus
-    assign ram_data = (!sram_oe_n && mmio_selected && !sram_ce_n) ? sram_read_data : 16'hZZZZ;
+    assign ram_data = (!sram_oe_n && mmio_selected && !sram_ce_n) ? {sram_read_data[7:0], sram_read_data[15:8]} : 16'hZZZZ;
 
     // =========================================================================
     // Peripheral MMIO Block (0x380000 - 0x3890000)
@@ -762,20 +784,20 @@ module tb_funcval;
                 // Built-in keyboard matrix (0x380080 - 0x380087, byte-addressed, stride 1)
                 // Two rows per 16-bit word; even byte addr uses D[15:8], odd uses D[7:0]
                 21'h1C0040: begin
-                    if (!ram_ub_n) keyboard_matrix[0] <= sram_write_data[15:8]; // 0x380080 Row 0
-                    if (!ram_lb_n) keyboard_matrix[1] <= sram_write_data[7:0];  // 0x380081 Row 1
+                    if (!cpu_uds_n) keyboard_matrix[0] <= sram_write_data[15:8]; // 0x380080 Row 0
+                    if (!cpu_lds_n) keyboard_matrix[1] <= sram_write_data[7:0];  // 0x380081 Row 1
                 end
                 21'h1C0041: begin
-                    if (!ram_ub_n) keyboard_matrix[2] <= sram_write_data[15:8]; // 0x380082 Row 2
-                    if (!ram_lb_n) keyboard_matrix[3] <= sram_write_data[7:0];  // 0x380083 Row 3
+                    if (!cpu_uds_n) keyboard_matrix[2] <= sram_write_data[15:8]; // 0x380082 Row 2
+                    if (!cpu_lds_n) keyboard_matrix[3] <= sram_write_data[7:0];  // 0x380083 Row 3
                 end
                 21'h1C0042: begin
-                    if (!ram_ub_n) keyboard_matrix[4] <= sram_write_data[15:8]; // 0x380084 Row 4
-                    if (!ram_lb_n) keyboard_matrix[5] <= sram_write_data[7:0];  // 0x380085 Row 5
+                    if (!cpu_uds_n) keyboard_matrix[4] <= sram_write_data[15:8]; // 0x380084 Row 4
+                    if (!cpu_lds_n) keyboard_matrix[5] <= sram_write_data[7:0];  // 0x380085 Row 5
                 end
                 21'h1C0043: begin
-                    if (!ram_ub_n) keyboard_matrix[6] <= sram_write_data[15:8]; // 0x380086 Row 6
-                    if (!ram_lb_n) keyboard_matrix[7] <= sram_write_data[7:0];  // 0x380087 Row 7
+                    if (!cpu_uds_n) keyboard_matrix[6] <= sram_write_data[15:8]; // 0x380086 Row 6
+                    if (!cpu_lds_n) keyboard_matrix[7] <= sram_write_data[7:0];  // 0x380087 Row 7
                 end
                 // Model debug enable registers (0x3800B0 - 0x3800B8)
                 21'h1C0058: model_debug_ds1307 <= sram_write_data[0]; // 0x3800B0
